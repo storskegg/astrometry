@@ -42,11 +42,13 @@ macro_rules! ids_enum {
 
 pub mod civil;
 pub mod hours;
+pub mod sothis;
 mod time;
 
 pub use civil::{CivilDate, CivilDay, Epagomenal, Month, Season, SothicYear, civil_date_of, next};
 
 pub use astrometry::source::{Builtin, Source};
+pub use sothis::{Site, VISIBILITY, Visibility, heliacal_rising, rising_in_civil, sothic_gap};
 
 /// What can go wrong.
 #[derive(Debug)]
@@ -62,6 +64,9 @@ pub enum Error {
     OutOfRange,
     /// Coordinates outside the Earth: latitude and longitude, degrees.
     InvalidCoordinates(f64, f64),
+    /// A year with no heliacal rising of Sirius at the place: it never rises there, or is never
+    /// seen, or is seen all year.
+    NoHeliacalRising,
     Ephemeris(astrometry::spk::Error),
 }
 
@@ -78,6 +83,9 @@ impl fmt::Display for Error {
             Error::OutOfRange => f.write_str("renpet: beyond the dates that can be held"),
             Error::InvalidCoordinates(lat, lon) => {
                 write!(f, "renpet: invalid coordinates {lat}, {lon}")
+            }
+            Error::NoHeliacalRising => {
+                f.write_str("renpet: no heliacal rising of Sirius that year")
             }
             Error::Ephemeris(e) => write!(f, "renpet: {e}"),
         }

@@ -109,4 +109,40 @@ mod json {
         );
         assert_eq!(serde_json::from_str::<Hour>(&json).unwrap(), h);
     }
+
+    #[test]
+    fn visibility_and_site_shape() {
+        use renpet::sothis::{Site, VISIBILITY, Visibility};
+        let json = serde_json::to_string(&VISIBILITY).unwrap();
+        assert_eq!(json, r#"{"arcus_visionis":10.0,"star_altitude":0.0}"#);
+        assert_eq!(
+            serde_json::from_str::<Visibility>(&json).unwrap(),
+            VISIBILITY
+        );
+        assert_eq!(serde_json::to_string(&Site::Luxor).unwrap(), r#""Luxor""#);
+        assert_eq!(
+            serde_json::to_string(&Site::Heliopolis).unwrap(),
+            r#""Heliopolis""#
+        );
+    }
+}
+
+#[test]
+fn sothis_sites_and_visibility() {
+    use renpet::sothis::{Site, VISIBILITY, Visibility};
+    assert_eq!(
+        ids(&Site::ALL, |s| s.id()),
+        ["site.luxor", "site.heliopolis"]
+    );
+    assert_eq!(Site::default(), Site::Luxor);
+    assert_eq!(Site::ALL[0], Site::Luxor);
+    assert_eq!(Site::ALL[1], Site::Heliopolis);
+    let place = |s: Site| (s.lat(), s.lon(), s.elevation());
+    assert_eq!(place(Site::Luxor), (25.6995, 32.6391, 76.0));
+    assert_eq!(place(Site::Heliopolis), (30.1293, 31.3075, 25.0));
+    // The default: an arcus visionis of 10° with Sirius at altitude 0° (Gautschy, ZÄS 138,
+    // 2011).
+    assert_eq!(VISIBILITY.arcus_visionis, 10.0);
+    assert_eq!(VISIBILITY.star_altitude, 0.0);
+    assert_eq!(Visibility::default(), VISIBILITY);
 }
