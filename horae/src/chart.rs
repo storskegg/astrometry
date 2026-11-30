@@ -71,11 +71,13 @@
 
 use std::fmt;
 
+use astrometry::apparent::{Apparent, apparent};
 use astrometry::derived::{
     STEP, declination as body_declination, declination_speed as body_declination_speed, diff,
     ecliptic_declination, mean_apogee, mean_apogee_latitude, mean_apogee_speed, mean_node,
     mean_node_speed, true_node,
 };
+use astrometry::precession::gcrs_to_true_equator;
 use astrometry::source::{Body, Source};
 
 use crate::angles::angles;
@@ -361,6 +363,31 @@ pub fn positions(
             (longitude, astrometry::derived::speed(src, body, tt)?),
         ));
     }
+    Ok(assemble(points, tt, lat, lon, |point| match point {
+        Point::Uranus | Point::Neptune | Point::Pluto => {
+            outer
+                .iter()
+                .find(|(p, ..)| *p == point)
+                .expect("computed")
+                .1
+        }
+        _ => {
+            let base = point.base().expect("available and not an angle");
+            let p = all.as_ref().expect("computed for a base point")[base.index()];
+            (p.longitude, p.speed)
+        }
+    }))
+}
+
+/// The positions of `points`, taking the longitude and speed of each planet and true node
+/// from `ephemeris`; the other points need none.
+fn assemble(
+    points: &[Point],
+    tt: f64,
+    lat: f64,
+    lon: f64,
+    ephemeris: impl Fn(Point) -> (f64, f64),
+) -> Vec<Position> {
     let now = angles(tt, lat, lon);
     let before = angles(tt - ANGLE_STEP, lat, lon);
     let after = angles(tt + ANGLE_STEP, lat, lon);
@@ -368,7 +395,7 @@ pub fn positions(
     let opposite = |l: f64| (l + 180.0).rem_euclid(360.0);
     let asc_speed = speed(after.ascendant, before.ascendant);
     let mc_speed = speed(after.midheaven, before.midheaven);
-    Ok(points
+    points
         .iter()
         .map(|&point| {
             let (longitude, speed) = match point {
@@ -379,18 +406,7 @@ pub fn positions(
                 Point::MeanNorthNode => (mean_node(tt), mean_node_speed(tt)),
                 Point::MeanSouthNode => (opposite(mean_node(tt)), mean_node_speed(tt)),
                 Point::Lilith => (mean_apogee(tt), mean_apogee_speed(tt)),
-                Point::Uranus | Point::Neptune | Point::Pluto => {
-                    outer
-                        .iter()
-                        .find(|(p, ..)| *p == point)
-                        .expect("computed")
-                        .1
-                }
-                _ => {
-                    let base = point.base().expect("available and not an angle");
-                    let p = all.as_ref().expect("computed for a base point")[base.index()];
-                    (p.longitude, p.speed)
-                }
+                _ => ephemeris(point),
             };
             Position {
                 point,
@@ -398,7 +414,7 @@ pub fn positions(
                 speed,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// [`positions`] in a chosen zodiac.
@@ -420,18 +436,23 @@ pub fn positions_in(
     zodiac: Zodiac,
 ) -> Result<Vec<Position>, Error> {
     let mut out = positions(src, tt, lat, lon, points)?;
+    to_zodiac(&mut out, tt, zodiac);
+    Ok(out)
+}
+
+/// `positions` in `zodiac`: the sidereal shift of the longitudes and speeds.
+fn to_zodiac(out: &mut [Position], tt: f64, zodiac: Zodiac) {
     if let Zodiac::Sidereal(a) = zodiac {
         let shift = a.at(tt);
         let rate = diff(
             a.at(tt + astrometry::derived::STEP),
             a.at(tt - astrometry::derived::STEP),
         ) / (2.0 * astrometry::derived::STEP);
-        for p in &mut out {
+        for p in out {
             p.longitude = (p.longitude - shift).rem_euclid(360.0);
             p.speed -= rate;
         }
     }
-    Ok(out)
 }
 
 /// The aspects among `positions` of the given `kinds`, closest to exact first.
@@ -532,9 +553,10 @@ pub struct Parallel {
 
 /// The declination of `point`, degrees, at TT Julian date `t`, for the points that aren't
 /// bodies of the ephemeris: the nodes and the angles (on the ecliptic, with latitude 0) and
-/// Lilith. The true nodes alone need the ephemeris.
+/// Lilith. The true nodes alone need the ephemeris, and `node` gives the true node's longitude,
+/// degrees, at a date.
 fn ecliptic_point_declination(
-    src: &dyn Source,
+    node: &dyn Fn(f64) -> Result<f64, Error>,
     point: Point,
     t: f64,
     lat: f64,
@@ -544,8 +566,8 @@ fn ecliptic_point_declination(
     let on_ecliptic = |longitude: f64| ecliptic_declination(longitude, 0.0, obliquity);
     // An opposite point is exactly the negative of its partner.
     Ok(match point {
-        Point::NorthNode => on_ecliptic(true_node(src, t)?),
-        Point::SouthNode => -on_ecliptic(true_node(src, t)?),
+        Point::NorthNode => on_ecliptic(node(t)?),
+        Point::SouthNode => -on_ecliptic(node(t)?),
         Point::MeanNorthNode => on_ecliptic(mean_node(t)),
         Point::MeanSouthNode => -on_ecliptic(mean_node(t)),
         Point::Lilith => ecliptic_declination(mean_apogee(t), mean_apogee_latitude(t), obliquity),
@@ -583,17 +605,33 @@ pub fn declinations(
     if let Some(&p) = points.iter().find(|p| !p.available()) {
         return Err(Error::Unavailable(p));
     }
+    let node = |t| Ok(true_node(src, t)?);
+    declinations_of(points, tt, lat, lon, &node, |body| {
+        Ok((
+            body_declination(src, body, tt)?,
+            body_declination_speed(src, body, tt)?,
+        ))
+    })
+}
+
+/// The declinations of `points`, taking each planet's declination and speed from `body` and
+/// the true node's longitude from `node`.
+fn declinations_of(
+    points: &[Point],
+    tt: f64,
+    lat: f64,
+    lon: f64,
+    node: &dyn Fn(f64) -> Result<f64, Error>,
+    body: impl Fn(Body) -> Result<(f64, f64), Error>,
+) -> Result<Vec<Declination>, Error> {
     let bound = astrometry::houses::ramc_and_obliquity(tt, lon)
         .1
         .to_degrees();
     points
         .iter()
         .map(|&point| {
-            let (declination, speed) = if let Some(body) = point.body() {
-                (
-                    body_declination(src, body, tt)?,
-                    body_declination_speed(src, body, tt)?,
-                )
+            let (declination, speed) = if let Some(b) = point.body() {
+                body(b)?
             } else {
                 let step = match point {
                     Point::Ascendant | Point::Descendant | Point::Midheaven | Point::ImumCoeli => {
@@ -601,7 +639,7 @@ pub fn declinations(
                     }
                     _ => STEP,
                 };
-                let at = |t| ecliptic_point_declination(src, point, t, lat, lon);
+                let at = |t| ecliptic_point_declination(node, point, t, lat, lon);
                 (at(tt)?, (at(tt + step)? - at(tt - step)?) / (2.0 * step))
             };
             Ok(Declination {
@@ -612,6 +650,98 @@ pub fn declinations(
             })
         })
         .collect()
+}
+
+/// A chart's positions and declinations, from one pass over the ephemeris.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Frame {
+    /// [`positions_in`]'s result.
+    pub positions: Vec<Position>,
+    /// [`declinations`]' result.
+    pub declinations: Vec<Declination>,
+}
+
+/// [`positions_in`]'s and [`declinations`]' results, from one pass.
+///
+/// Each body is evaluated once at `tt` and once at each of `tt` ± [`STEP`], and the longitude,
+/// its speed, the declination and its speed are all taken from those states; so are the true
+/// nodes', from the node's longitude at the same three dates. The results are those of the two
+/// calls, bit for bit; `frame` is for a chart that wants both, as every frame of a chart spun
+/// through time does. A point that isn't [`Point::available`] gives [`Error::Unavailable`], the
+/// first such in `points`.
+pub fn frame(
+    src: &dyn Source,
+    tt: f64,
+    lat: f64,
+    lon: f64,
+    points: &[Point],
+    zodiac: Zodiac,
+) -> Result<Frame, Error> {
+    check_coordinates(lat, lon)?;
+    if let Some(&p) = points.iter().find(|p| !p.available()) {
+        return Err(Error::Unavailable(p));
+    }
+    let dates = [tt - STEP, tt, tt + STEP];
+    // Each body asked for, apparent at the three dates, once.
+    let mut seen: Vec<(Body, [Apparent; 3])> = Vec::new();
+    for body in points.iter().filter_map(|p| p.body()) {
+        if !seen.iter().any(|(b, _)| *b == body) {
+            let at = |t| apparent(src, body, t);
+            seen.push((body, [at(dates[0])?, at(dates[1])?, at(dates[2])?]));
+        }
+    }
+    let apparent_of = |body: Body| &seen.iter().find(|(b, _)| *b == body).expect("computed").1;
+    // The true node's longitude at the three dates, once, if a node is asked for.
+    let nodes = if points
+        .iter()
+        .any(|p| matches!(p, Point::NorthNode | Point::SouthNode))
+    {
+        let at = |t| true_node(src, t);
+        Some([at(dates[0])?, at(dates[1])?, at(dates[2])?])
+    } else {
+        None
+    };
+    let node_at = |t: f64| match (
+        &nodes,
+        dates.iter().position(|d| d.to_bits() == t.to_bits()),
+    ) {
+        (Some(n), Some(i)) => Ok(n[i]),
+        _ => Ok(true_node(src, t)?),
+    };
+
+    let mut positions = assemble(points, tt, lat, lon, |point| match point {
+        Point::NorthNode | Point::SouthNode => {
+            let n = nodes.expect("asked for");
+            let longitude = if point == Point::SouthNode {
+                (n[1] + 180.0) % 360.0
+            } else {
+                n[1]
+            };
+            (longitude, diff(n[2], n[0]) / (2.0 * STEP))
+        }
+        _ => {
+            let a = apparent_of(point.body().expect("a body"));
+            (
+                a[1].longitude,
+                diff(a[2].longitude, a[0].longitude) / (2.0 * STEP),
+            )
+        }
+    });
+    to_zodiac(&mut positions, tt, zodiac);
+
+    let declinations = declinations_of(points, tt, lat, lon, &node_at, |body| {
+        let a = apparent_of(body);
+        let dec = |i: usize| {
+            let z = gcrs_to_true_equator(dates[i]).apply(a[i].direction)[2];
+            z.clamp(-1.0, 1.0).asin().to_degrees()
+        };
+        Ok((dec(1), (dec(2) - dec(0)) / (2.0 * STEP)))
+    })?;
+    Ok(Frame {
+        positions,
+        declinations,
+    })
 }
 
 /// The parallels and contraparallels among `declinations` of the given `kinds`, closest to
@@ -1708,5 +1838,81 @@ mod declination_tests {
                 assert!((x.orb - y.orb).abs() < 1e-9 && (x.angle - y.angle).abs() < 1e-9);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use astrometry::source::Builtin;
+
+    // `frame` is `positions_in`'s and `declinations`' results, bit for bit, in every zodiac, at
+    // dates across the built-in slice.
+    #[test]
+    fn frame_equals_the_two_calls() {
+        let points: Vec<Point> = Point::ALL
+            .iter()
+            .copied()
+            .filter(|p| p.available())
+            .collect();
+        let (lat, lon) = (43.07, -89.4);
+        for tt in [2396758.25, 2461370.123, 2524593.9] {
+            for zodiac in [Zodiac::Tropical, Zodiac::Sidereal(Ayanamsa::Lahiri)] {
+                let f = frame(&Builtin, tt, lat, lon, &points, zodiac).unwrap();
+                let ps = positions_in(&Builtin, tt, lat, lon, &points, zodiac).unwrap();
+                let ds = declinations(&Builtin, tt, lat, lon, &points).unwrap();
+                assert_eq!(f.positions.len(), ps.len());
+                assert_eq!(f.declinations.len(), ds.len());
+                for (a, b) in f.positions.iter().zip(&ps) {
+                    assert_eq!(a.point, b.point);
+                    assert_eq!(a.longitude.to_bits(), b.longitude.to_bits(), "{tt} {a:?}");
+                    assert_eq!(a.speed.to_bits(), b.speed.to_bits(), "{tt} {a:?}");
+                }
+                for (a, b) in f.declinations.iter().zip(&ds) {
+                    assert_eq!(a.point, b.point);
+                    assert_eq!(a.declination.to_bits(), b.declination.to_bits(), "{a:?}");
+                    assert_eq!(a.speed.to_bits(), b.speed.to_bits(), "{tt} {a:?}");
+                    assert_eq!(a.out_of_bounds, b.out_of_bounds);
+                }
+            }
+        }
+    }
+
+    // Any subset, in any order, with a repeat, gives the same; so do the two halves of a chart
+    // asked for one after the other (the outer planets alone, and the rest).
+    #[test]
+    fn frame_of_a_subset() {
+        let (lat, lon, tt) = (43.07, -89.4, 2461370.5);
+        let subsets: [&[Point]; 3] = [
+            &[
+                Point::SouthNode,
+                Point::Moon,
+                Point::Ascendant,
+                Point::Moon,
+                Point::Lilith,
+            ],
+            &[Point::Uranus, Point::Neptune, Point::Pluto],
+            &[Point::Sun, Point::NorthNode, Point::MeanSouthNode],
+        ];
+        for points in subsets {
+            let f = frame(&Builtin, tt, lat, lon, points, Zodiac::Tropical).unwrap();
+            assert_eq!(
+                f.positions,
+                positions(&Builtin, tt, lat, lon, points).unwrap()
+            );
+            assert_eq!(
+                f.declinations,
+                declinations(&Builtin, tt, lat, lon, points).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn frame_errors_as_the_calls_do() {
+        let tt = 2461370.5;
+        assert!(matches!(
+            frame(&Builtin, tt, 91.0, 0.0, &[Point::Sun], Zodiac::Tropical),
+            Err(Error::Horae(_))
+        ));
     }
 }

@@ -286,6 +286,31 @@ fn declination_and_parallel_json() {
     assert_eq!(serde_json::from_str::<Parallel>(&json).unwrap(), parallel);
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn frame_json() {
+    use horae::chart::{Declination, Frame, Point, Position};
+    let frame = Frame {
+        positions: vec![Position {
+            point: Point::Sun,
+            longitude: 12.5,
+            speed: 1.0,
+        }],
+        declinations: vec![Declination {
+            point: Point::Sun,
+            declination: -1.5,
+            speed: 0.25,
+            out_of_bounds: false,
+        }],
+    };
+    let json = serde_json::to_string(&frame).unwrap();
+    assert_eq!(
+        json,
+        r#"{"positions":[{"point":"Sun","longitude":12.5,"speed":1.0}],"declinations":[{"point":"Sun","declination":-1.5,"speed":0.25,"out_of_bounds":false}]}"#
+    );
+    assert_eq!(serde_json::from_str::<Frame>(&json).unwrap(), frame);
+}
+
 #[test]
 fn house_systems_and_ayanamsas_in_order() {
     use horae::chart::{Ayanamsa, HouseSystem};

@@ -55,6 +55,12 @@ fn benches(c: &mut Criterion) {
     });
 }
 
+/// The next instant of a spin: a sixtieth of a day on, over and over for ten days.
+fn step(tt: f64, k: &mut f64) -> f64 {
+    *k = (*k + 1.0) % 600.0;
+    tt + *k / 60.0
+}
+
 /// One chart frame: positions, aspects, houses, declinations and parallels at one instant.
 fn chart_frame(c: &mut Criterion) {
     let (lat, lon) = MADISON;
@@ -91,9 +97,22 @@ fn chart_frame(c: &mut Criterion) {
                 HouseSystem::WholeSign,
             ),
         ] {
-            group.bench_function(format!("{name}/{zname}"), |b| {
+            group.bench_function(format!("{name}/{zname}/frame"), |b| {
+                let mut k = 0.0;
                 b.iter(|| {
-                    let tt = black_box(tt);
+                    let tt = black_box(step(tt, &mut k));
+                    let f = chart::frame(&Builtin, tt, lat, lon, &points, zodiac).unwrap();
+                    let a = chart::aspects(&f.positions, &Kind::ALL, |_, _, _| Some(8.0));
+                    let h = chart::houses(tt, lat, lon, system, zodiac).unwrap();
+                    let q =
+                        chart::parallels(&f.declinations, &ParallelKind::ALL, |_, _, _| Some(1.0));
+                    black_box((a.len(), h.cusps[0], q.len()))
+                })
+            });
+            group.bench_function(format!("{name}/{zname}"), |b| {
+                let mut k = 0.0;
+                b.iter(|| {
+                    let tt = black_box(step(tt, &mut k));
                     let p = chart::positions_in(&Builtin, tt, lat, lon, &points, zodiac).unwrap();
                     let a = chart::aspects(&p, &Kind::ALL, |_, _, _| Some(8.0));
                     let h = chart::houses(tt, lat, lon, system, zodiac).unwrap();
@@ -104,6 +123,34 @@ fn chart_frame(c: &mut Criterion) {
             });
         }
     }
+    group.finish();
+
+    // The app's two calls at one instant: without the outer planets, then with only them.
+    let (outer, rest): (Vec<Point>, Vec<Point>) = Point::ALL
+        .iter()
+        .copied()
+        .filter(|p| p.available())
+        .partition(|p| matches!(p, Point::Uranus | Point::Neptune | Point::Pluto));
+    let tt = time::tt(
+        date(2026, 11, 30)
+            .at(12, 0, 0, 0)
+            .in_tz("UTC")
+            .unwrap()
+            .timestamp(),
+    );
+    let mut group = c.benchmark_group("chart_frame_pair");
+    group
+        .sample_size(10)
+        .measurement_time(Duration::from_secs(2));
+    group.bench_function("now/tropical/frame_rest_then_outer", |b| {
+        let mut k = 0.0;
+        b.iter(|| {
+            let tt = black_box(step(tt, &mut k));
+            let a = chart::frame(&Builtin, tt, lat, lon, &rest, Zodiac::Tropical).unwrap();
+            let o = chart::frame(&Builtin, tt, lat, lon, &outer, Zodiac::Tropical).unwrap();
+            black_box((a.positions.len(), o.positions.len()))
+        })
+    });
     group.finish();
 }
 

@@ -2,7 +2,7 @@
 //! Conventions (2010) tables 5.3a and 5.3b, with the fundamental arguments of the IERS
 //! Conventions (2003).
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::sync::LazyLock;
 
 use crate::time::centuries;
@@ -128,24 +128,38 @@ fn compute(jd: f64) -> (f64, f64) {
     (sum(&LONGITUDE, &args, t), sum(&OBLIQUITY, &args, t))
 }
 
-thread_local! {
-    /// The last date asked for (its bits) and its nutation: a position, the sidereal time and
-    /// the horizon all ask for the same moment's.
-    static LAST: Cell<Option<(u64, (f64, f64))>> = const { Cell::new(None) };
+/// How many dates' nutations are kept: a chart's frame asks for about ten, each body's at the
+/// date and a step either side of it.
+const KEPT: usize = 16;
+
+/// The dates asked for (their bits) and their nutations, the oldest replaced first.
+struct Memo {
+    entries: [Option<(u64, (f64, f64))>; KEPT],
+    next: usize,
 }
 
-/// Nutation in longitude and in obliquity, radians, at TT Julian date `jd`. The last date's
-/// result is kept, so the same moment asked again isn't summed again.
+thread_local! {
+    static MEMO: RefCell<Memo> = const {
+        RefCell::new(Memo { entries: [None; KEPT], next: 0 })
+    };
+}
+
+/// Nutation in longitude and in obliquity, radians, at TT Julian date `jd`. The last few
+/// dates' results are kept, so the same moment asked again isn't summed again: a position, its
+/// speed's steps, the sidereal time and the horizon all ask for the same few moments'.
 pub fn nutation(jd: f64) -> (f64, f64) {
     let key = jd.to_bits();
-    if let Some((k, v)) = LAST.with(Cell::get)
-        && k == key
-    {
-        return v;
-    }
-    let v = compute(jd);
-    LAST.with(|c| c.set(Some((key, v))));
-    v
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some((_, v)) = m.entries.iter().flatten().find(|(k, _)| *k == key) {
+            return *v;
+        }
+        let v = compute(jd);
+        let at = m.next;
+        m.entries[at] = Some((key, v));
+        m.next = (at + 1) % KEPT;
+        v
+    })
 }
 
 #[cfg(test)]
@@ -180,6 +194,23 @@ mod tests {
             let fresh = compute(jd);
             for _ in 0..2 {
                 let (dpsi, deps) = nutation(jd);
+                assert_eq!(dpsi.to_bits(), fresh.0.to_bits(), "{jd}");
+                assert_eq!(deps.to_bits(), fresh.1.to_bits(), "{jd}");
+            }
+        }
+    }
+
+    // More dates than are kept, asked again and again: the oldest give way, and every result is
+    // still the one summed afresh.
+    #[test]
+    fn memo_is_exact_past_its_size() {
+        let dates: Vec<f64> = (0..3 * KEPT)
+            .map(|i| 2461328.25 + i as f64 * 0.01)
+            .collect();
+        for _ in 0..3 {
+            for &jd in dates.iter().chain(dates.iter().rev()) {
+                let (dpsi, deps) = nutation(jd);
+                let fresh = compute(jd);
                 assert_eq!(dpsi.to_bits(), fresh.0.to_bits(), "{jd}");
                 assert_eq!(deps.to_bits(), fresh.1.to_bits(), "{jd}");
             }

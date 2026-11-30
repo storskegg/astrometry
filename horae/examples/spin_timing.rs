@@ -10,12 +10,15 @@
 //! cargo run --release --example spin_timing --features outer-planets -- evals   # ephemeris calls
 //! ```
 //!
+//! With `--frame` anywhere in the arguments, a frame is `chart::frame`'s one pass instead of
+//! `positions_in` and `declinations`.
+//!
 //! `once <date> <zodiac> [jump]` is what `cold` runs in each child process: it prints the
 //! microseconds of one frame, the first in the process, or with `jump` the first at that date
 //! after a frame at the present.
 
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use astrometry::source::Body;
@@ -68,13 +71,23 @@ fn zodiac_of(name: &str) -> Zodiac {
     }
 }
 
-/// One whole frame.
+/// Whether a frame is `chart::frame`'s one pass (`--frame`) rather than the two calls.
+static ONE_PASS: AtomicBool = AtomicBool::new(false);
+
+/// One whole frame, by `positions_in` and `declinations`, or with `--frame` by `chart::frame`.
 fn frame(src: &dyn Source, tt: f64, points: &[Point], zodiac: Zodiac, system: HouseSystem) {
     let (lat, lon) = MADISON;
-    let positions = chart::positions_in(src, tt, lat, lon, points, zodiac).unwrap();
+    let (positions, decls) = if ONE_PASS.load(Ordering::Relaxed) {
+        let f = chart::frame(src, tt, lat, lon, points, zodiac).unwrap();
+        (f.positions, f.declinations)
+    } else {
+        (
+            chart::positions_in(src, tt, lat, lon, points, zodiac).unwrap(),
+            chart::declinations(src, tt, lat, lon, points).unwrap(),
+        )
+    };
     let aspects = chart::aspects(&positions, &Kind::ALL, |_, _, _| Some(8.0));
     let houses = chart::houses(tt, lat, lon, system, zodiac).unwrap();
-    let decls = chart::declinations(src, tt, lat, lon, points).unwrap();
     let parallels = chart::parallels(&decls, &ParallelKind::ALL, |_, _, _| Some(1.0));
     std::hint::black_box((
         positions.len(),
@@ -135,6 +148,9 @@ fn cold() {
                     c.args(["once", name, zodiac]);
                     if jump {
                         c.arg("jump");
+                    }
+                    if ONE_PASS.load(Ordering::Relaxed) {
+                        c.arg("--frame");
                     }
                     let out = c.output().unwrap();
                     assert!(
@@ -288,7 +304,11 @@ fn evals() {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--frame") {
+        args.remove(i);
+        ONE_PASS.store(true, Ordering::Relaxed);
+    }
     match args.first().map(String::as_str) {
         Some("once") => once(&args[1], &args[2], args.get(3).is_some()),
         Some("cold") => cold(),
