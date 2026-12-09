@@ -1,25 +1,27 @@
 # JPL Horizons' sunrises, sunsets and upper transits (true visual horizon, refracted upper
 # limb), UT,
 # one-minute steps. Fetched by `cargo xtask fixtures`; don't edit.
+# Horizons EOP file: eop.261208.p270306
+# EOP coverage: DATA-BASED 1962-JAN-20 TO 2026-DEC-08. PREDICTS-> 2027-MAR-05
 # site	lon,lat	event	UT
-Madison	-89.4012,43.0731	rise	2026-Oct-14 12:11:00
-Madison	-89.4012,43.0731	transit	2026-Oct-14 17:44:00
-Madison	-89.4012,43.0731	set	2026-Oct-14 23:17:00
-Madison	-89.4012,43.0731	rise	2026-Oct-15 12:12:00
-Madison	-89.4012,43.0731	transit	2026-Oct-15 17:44:00
-Madison	-89.4012,43.0731	set	2026-Oct-15 23:15:00
-Madison	-89.4012,43.0731	rise	2026-Oct-16 12:13:00
-Madison	-89.4012,43.0731	transit	2026-Oct-16 17:44:00
-Madison	-89.4012,43.0731	set	2026-Oct-16 23:14:00
-Springfield	-89.64371,39.80172	rise	2026-Oct-14 12:08:00
-Springfield	-89.64371,39.80172	transit	2026-Oct-14 17:45:00
-Springfield	-89.64371,39.80172	set	2026-Oct-14 23:21:00
-Springfield	-89.64371,39.80172	rise	2026-Oct-15 12:10:00
-Springfield	-89.64371,39.80172	transit	2026-Oct-15 17:45:00
-Springfield	-89.64371,39.80172	set	2026-Oct-15 23:20:00
-Springfield	-89.64371,39.80172	rise	2026-Oct-16 12:11:00
-Springfield	-89.64371,39.80172	transit	2026-Oct-16 17:45:00
-Springfield	-89.64371,39.80172	set	2026-Oct-16 23:18:00
+Madison	-89.4012,43.0731	rise	2026-Oct-18 12:15:00
+Madison	-89.4012,43.0731	transit	2026-Oct-18 17:43:00
+Madison	-89.4012,43.0731	set	2026-Oct-18 23:10:00
+Madison	-89.4012,43.0731	rise	2026-Oct-19 12:17:00
+Madison	-89.4012,43.0731	transit	2026-Oct-19 17:43:00
+Madison	-89.4012,43.0731	set	2026-Oct-19 23:09:00
+Madison	-89.4012,43.0731	rise	2026-Oct-20 12:18:00
+Madison	-89.4012,43.0731	transit	2026-Oct-20 17:43:00
+Madison	-89.4012,43.0731	set	2026-Oct-20 23:07:00
+Springfield	-89.64371,39.80172	rise	2026-Oct-18 12:13:00
+Springfield	-89.64371,39.80172	transit	2026-Oct-18 17:44:00
+Springfield	-89.64371,39.80172	set	2026-Oct-18 23:15:00
+Springfield	-89.64371,39.80172	rise	2026-Oct-19 12:14:00
+Springfield	-89.64371,39.80172	transit	2026-Oct-19 17:44:00
+Springfield	-89.64371,39.80172	set	2026-Oct-19 23:14:00
+Springfield	-89.64371,39.80172	rise	2026-Oct-20 12:15:00
+Springfield	-89.64371,39.80172	transit	2026-Oct-20 17:44:00
+Springfield	-89.64371,39.80172	set	2026-Oct-20 23:12:00
 Honolulu	-157.85833,21.30694	set	2026-Jul-01 05:18:00
 Honolulu	-157.85833,21.30694	rise	2026-Jul-01 15:54:00
 Honolulu	-157.85833,21.30694	transit	2026-Jul-01 22:36:00

@@ -105,6 +105,8 @@ fn against_horizons(src: &dyn Source) {
         .values()
         .fold((0.0f64, 0.0f64), |(a, b), w| (a.max(w.lon), b.max(w.lat)));
     println!("worst against Horizons: longitude {lon:.4}″, latitude {lat:.4}″");
+    // Rows past Horizons' EOP data end move with each rebuild of its EOP file (Dec 2026: at
+    // most 0.003″ in position); the tolerance covers that.
     // Horizons' quantity 31 is the IAU76/80 ecliptic of date: corrected to the measured pole
     // from 1962 to the present (where it's 0.048″ from IAU 2006), and outside then the IAU76
     // precession's rate error, about 0.3″ a century, drifts it to ±0.5″ by 1800 and 2200.
@@ -136,7 +138,8 @@ fn against_horizons_relative_to_the_sun(src: &dyn Source) {
         let rel = (d(got.longitude, lon) - d(s.longitude, sun[&r[1]].0)) * lat.to_radians().cos();
         worst = worst.max(rel.abs());
     }
-    // The Moon's 0.017″ is the ecliptics' difference again, through its 5° of latitude.
+    // The Moon's 0.017″ is the ecliptics' difference again, through its 5° of latitude. Rows
+    // past Horizons' EOP data end move with its rebuilds (≤ 0.003″, Dec 2026): covered here.
     println!("worst against Horizons relative to the Sun: longitude {worst:.4}″");
     assert!(worst < 0.03, "{worst:.4}″");
 }

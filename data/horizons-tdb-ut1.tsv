@@ -1,6 +1,8 @@
 # JPL Horizons' TDB - UT1 (observer quantity 30), seconds, on the first of each month at
 # 0h UT1, to its switch from UT1 to UTC on 1962-01-19 12:00. Fetched by
 # `cargo xtask fixtures`; don't edit.
+# Horizons EOP file: eop.261208.p270306
+# EOP coverage: DATA-BASED 1962-JAN-20 TO 2026-DEC-08. PREDICTS-> 2027-MAR-05
 # jd_ut1	TDB-UT1
 2378496.5	18.622435
 2378527.5	18.592528

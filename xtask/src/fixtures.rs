@@ -287,14 +287,64 @@ fn fetch(url: &str) -> Result<String> {
     String::from_utf8(out.stdout).map_err(|e| format!("{url}: {e}"))
 }
 
+/// The Earth-orientation file Horizons used (its `EOP file` and `EOP coverage` header lines).
+/// Rows past the data's end move with each Horizons rebuild, so a fixture records which file it
+/// was fetched against; all the responses of one fixture must name the same one.
+#[derive(Default)]
+struct Eop(Option<(String, String)>);
+
+impl Eop {
+    fn note(&mut self, file: String, coverage: String) -> Result {
+        match &self.0 {
+            Some(seen) if *seen != (file.clone(), coverage.clone()) => Err(format!(
+                "Horizons changed its EOP file mid-fetch ({} -> {file}); rerun",
+                seen.0
+            )),
+            _ => {
+                self.0 = Some((file, coverage));
+                Ok(())
+            }
+        }
+    }
+
+    /// `text` with the two EOP lines added to its header, above the column names (its last
+    /// comment line).
+    fn stamp(&self, text: &str) -> Result<String> {
+        let (file, coverage) = self.0.as_ref().ok_or("no Horizons response")?;
+        let at = text
+            .lines()
+            .take_while(|l| l.starts_with('#'))
+            .count()
+            .checked_sub(1)
+            .ok_or("no header")?;
+        let mut out = String::new();
+        for (i, l) in text.lines().enumerate() {
+            if i == at {
+                writeln!(
+                    out,
+                    "# Horizons EOP file: {file}\n# EOP coverage: {coverage}"
+                )
+                .unwrap();
+            }
+            writeln!(out, "{l}").unwrap();
+        }
+        Ok(out)
+    }
+}
+
 /// A Horizons observer table for `body` from the geocentre, as CSV rows between `$$SOE` and
 /// `$$EOE`.
-fn horizons(body: &str, params: &[(&str, &str)]) -> Result<Vec<Vec<String>>> {
-    horizons_at(body, "500@399", params)
+fn horizons(body: &str, params: &[(&str, &str)], eop: &mut Eop) -> Result<Vec<Vec<String>>> {
+    horizons_at(body, "500@399", params, eop)
 }
 
 /// A Horizons observer table for `body` from `center`.
-fn horizons_at(body: &str, center: &str, params: &[(&str, &str)]) -> Result<Vec<Vec<String>>> {
+fn horizons_at(
+    body: &str,
+    center: &str,
+    params: &[(&str, &str)],
+    eop: &mut Eop,
+) -> Result<Vec<Vec<String>>> {
     let mut url = format!(
         "{HORIZONS}?format=text&COMMAND='{body}'&OBJ_DATA='NO'&MAKE_EPHEM='YES'&EPHEM_TYPE='OBSERVER'\
          &CENTER='{center}'&CSV_FORMAT='YES'&ANG_FORMAT='DEG'&EXTRA_PREC='YES'"
@@ -309,6 +359,15 @@ fn horizons_at(body: &str, center: &str, params: &[(&str, &str)]) -> Result<Vec<
     let end = text
         .find("$$EOE")
         .ok_or("Horizons: unterminated ephemeris")?;
+    let header = |key: &str| {
+        text[..start]
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_string())
+            .ok_or_else(|| format!("Horizons: no {key} line"))
+    };
+    eop.note(header("EOP file")?, header("EOP coverage")?)?;
     Ok(text[start + 5..end]
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -402,6 +461,7 @@ fn deltat() -> Result {
          # 0h UT: UT1 before 1962-01-19 12:00, UTC after. Fetched by `cargo xtask fixtures`;\n\
          # don't edit.\n# year\tmonth\tTDB-UT\n",
     );
+    let mut eop = Eop::default();
     for year in (1800..2200).step_by(25) {
         let rows = horizons(
             "10",
@@ -411,6 +471,7 @@ fn deltat() -> Result {
                 ("STEP_SIZE", "1 MONTHS"),
                 ("QUANTITIES", "30"),
             ],
+            &mut eop,
         )?;
         for r in rows {
             // "1800-Jan-01 00:00", "", "", "18.622435"
@@ -436,7 +497,10 @@ fn deltat() -> Result {
         .lines()
         .filter(|l| l.starts_with('#') || seen.insert(*l))
         .collect();
-    write_file("tests/data/horizons/tdb-ut.tsv", &(rows.join("\n") + "\n"))?;
+    write_file(
+        "tests/data/horizons/tdb-ut.tsv",
+        &eop.stamp(&(rows.join("\n") + "\n"))?,
+    )?;
 
     let mut data = String::from(
         "# JPL Horizons' TDB - UT1 (observer quantity 30), seconds, on the first of each month at\n\
@@ -451,7 +515,7 @@ fn deltat() -> Result {
             writeln!(data, "{day:.1}\t{}", f[2]).unwrap();
         }
     }
-    write_file("data/horizons-tdb-ut1.tsv", &data)
+    write_file("data/horizons-tdb-ut1.tsv", &eop.stamp(&data)?)
 }
 
 /// The mirror of the ELP/MPP02 distribution, and the commit the files are taken from.
@@ -542,6 +606,7 @@ fn instants() -> Vec<f64> {
 
 fn positions() -> Result {
     let jds = instants();
+    let mut eop = Eop::default();
     let mut out = String::from(
         "# JPL Horizons' apparent geocentric positions at TT instants: ecliptic longitude and\n\
          # latitude of date (quantity 31), right ascension and declination (quantity 2),\n\
@@ -561,6 +626,7 @@ fn positions() -> Result {
                     ("QUANTITIES", "2,20,31"),
                     ("CAL_FORMAT", "JD"),
                 ],
+                &mut eop,
             )?;
             if rows.len() != chunk.len() {
                 return Err(format!(
@@ -592,7 +658,7 @@ fn positions() -> Result {
         }
         eprintln!("fixtures: {name}");
     }
-    write_file("tests/data/horizons/positions.tsv", &out)
+    write_file("tests/data/horizons/positions.tsv", &eop.stamp(&out)?)
 }
 
 /// Horizons' local apparent sidereal time (quantity 7) on the Greenwich meridian, at the TT
@@ -603,6 +669,7 @@ fn sidereal() -> Result {
          # instants. Fetched by `cargo xtask fixtures`; don't edit.\n# jd_tt\tLAST\n",
     );
     let jds = instants();
+    let mut eop = Eop::default();
     for chunk in jds.chunks(40) {
         let list: Vec<String> = chunk.iter().map(|jd| format!("{jd:.9}")).collect();
         let rows = horizons_at(
@@ -617,6 +684,7 @@ fn sidereal() -> Result {
                 ("QUANTITIES", "7"),
                 ("CAL_FORMAT", "JD"),
             ],
+            &mut eop,
         )?;
         for r in rows {
             let jd: f64 = r[0].parse().map_err(|_| format!("bad date {:?}", r[0]))?;
@@ -632,19 +700,23 @@ fn sidereal() -> Result {
             writeln!(out, "{at}\t{last}").unwrap();
         }
     }
-    write_file("tests/data/horizons/sidereal.tsv", &out)
+    write_file("tests/data/horizons/sidereal.tsv", &eop.stamp(&out)?)
 }
 
 /// Horizons' sunrises, sunsets and upper transits on the true visual horizon
 /// (R_T_S_ONLY='TVH'), at sites and dates the tests use, polar days and nights included.
 fn rise_set() -> Result {
+    // Horizons marks a transit `t`, but `e` (elevation maximum) when the minute it falls in
+    // rolls over, as on 2026-10-16 here: the row is a minute early and not a transit. On
+    // 2026-10-18 to 20 the transit is at least 20 s clear of a minute edge at both sites (on
+    // the 16th and 17th it is 5 to 7 s from one), so Horizons gives `t`.
     let sites = [
-        ("Madison", "-89.4012,43.0731,0", "2026-10-14", "2026-10-17"),
+        ("Madison", "-89.4012,43.0731,0", "2026-10-18", "2026-10-21"),
         (
             "Springfield",
             "-89.64371,39.80172,0",
-            "2026-10-14",
-            "2026-10-17",
+            "2026-10-18",
+            "2026-10-21",
         ),
         (
             "Honolulu",
@@ -672,6 +744,7 @@ fn rise_set() -> Result {
          # limb), UT,\n\
          # one-minute steps. Fetched by `cargo xtask fixtures`; don't edit.\n# site\tlon,lat\tevent\tUT\n",
     );
+    let mut eop = Eop::default();
     for (name, coord, start, stop) in sites {
         let rows = horizons_at(
             "10",
@@ -686,13 +759,31 @@ fn rise_set() -> Result {
                 ("QUANTITIES", "4"),
                 ("TIME_DIGITS", "SECONDS"),
             ],
+            &mut eop,
         )?;
+        let (mut transits, mut below) = (0, 0);
         for r in rows {
             // "2026-Oct-15 12:12:31", flags ("r" rise, "s" set, "t" transit), ...
             let event = match r.get(2).map(|f| f.trim()) {
                 Some("r") => "rise",
                 Some("s") => "set",
-                Some("t") => "transit",
+                Some("t") => {
+                    transits += 1;
+                    "transit"
+                }
+                // Horizons marks the Sun's meridian passage below the horizon (polar night) as an
+                // elevation maximum, and there is no upper transit to pin. Above it, `e` is a
+                // transit it mislabelled: don't drop that quietly.
+                Some("e") if r.get(4).and_then(|f| f.parse::<f64>().ok()) < Some(0.0) => {
+                    below += 1;
+                    continue;
+                }
+                Some("e") => {
+                    return Err(format!(
+                        "{name} {start}..{stop}: Horizons gave an elevation maximum above the \
+                         horizon, not a transit: {r:?}; move the window off a minute edge"
+                    ));
+                }
                 _ => continue,
             };
             writeln!(
@@ -703,8 +794,27 @@ fn rise_set() -> Result {
             )
             .unwrap();
         }
+        // One meridian passage a day, outside the polar circle (where the Sun can skip a day).
+        let lat: f64 = coord
+            .split(',')
+            .nth(1)
+            .and_then(|l| l.parse().ok())
+            .ok_or("bad site")?;
+        let day = |date: &str| -> Result<f64> {
+            let f: Vec<i32> = date.split('-').filter_map(|x| x.parse().ok()).collect();
+            let [y, m, d] = f[..] else {
+                return Err(format!("bad date {date}"));
+            };
+            Ok(jd(y, m, d))
+        };
+        let days = (day(stop)? - day(start)?).round() as usize;
+        if lat.abs() < 66.0 && transits + below != days {
+            return Err(format!(
+                "{name} {start}..{stop}: {transits} transits ({below} below the horizon) for {days} days"
+            ));
+        }
     }
-    write_file("tests/data/horizons/rise-set.tsv", &out)
+    write_file("tests/data/horizons/rise-set.tsv", &eop.stamp(&out)?)
 }
 
 fn write_file(rel: &str, text: &str) -> Result {
