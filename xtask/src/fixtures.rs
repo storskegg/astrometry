@@ -774,15 +774,17 @@ fn rise_set() -> Result {
                 // Horizons marks the Sun's meridian passage below the horizon (polar night) as an
                 // elevation maximum, and there is no upper transit to pin. Above it, `e` is a
                 // transit it mislabelled: don't drop that quietly.
-                Some("e") if r.get(4).and_then(|f| f.parse::<f64>().ok()) < Some(0.0) => {
+                Some("e") => {
+                    let below_horizon = below_horizon(r.get(4).map(String::as_str))
+                        .map_err(|e| format!("{name} {start}..{stop}: {e}: {r:?}"))?;
+                    if !below_horizon {
+                        return Err(format!(
+                            "{name} {start}..{stop}: Horizons gave an elevation maximum above \
+                             the horizon, not a transit: {r:?}; move the window off a minute edge"
+                        ));
+                    }
                     below += 1;
                     continue;
-                }
-                Some("e") => {
-                    return Err(format!(
-                        "{name} {start}..{stop}: Horizons gave an elevation maximum above the \
-                         horizon, not a transit: {r:?}; move the window off a minute edge"
-                    ));
                 }
                 _ => continue,
             };
@@ -823,4 +825,49 @@ fn write_file(rel: &str, text: &str) -> Result {
     fs::write(&path, text).map_err(|e| format!("{rel}: {e}"))?;
     println!("wrote {rel} ({} lines)", text.lines().count());
     Ok(())
+}
+
+/// Whether an `e` (elevation maximum) row's elevation field is below the horizon. A missing or
+/// unparsable field is an error, not "below": it must not be dropped quietly.
+fn below_horizon(elevation: Option<&str>) -> Result<bool> {
+    let field = elevation.ok_or("the elevation maximum row has no elevation field")?;
+    let degrees: f64 = field
+        .trim()
+        .parse()
+        .map_err(|_| format!("the elevation maximum row's elevation is unparsable: {field:?}"))?;
+    Ok(degrees < 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_negative_elevation_is_below_the_horizon() {
+        assert_eq!(below_horizon(Some("-12.5")), Ok(true));
+    }
+
+    #[test]
+    fn zero_and_positive_elevations_are_not_below() {
+        assert_eq!(below_horizon(Some("0.0")), Ok(false));
+        assert_eq!(below_horizon(Some("34.2")), Ok(false));
+    }
+
+    #[test]
+    fn a_padded_elevation_is_trimmed() {
+        assert_eq!(below_horizon(Some("  -3.2 ")), Ok(true));
+    }
+
+    #[test]
+    fn a_missing_elevation_is_an_error() {
+        assert!(below_horizon(None).is_err());
+    }
+
+    #[test]
+    fn an_empty_or_non_numeric_elevation_is_an_error() {
+        let e = below_horizon(Some("n.a.")).unwrap_err();
+        assert!(e.contains("n.a."), "{e}");
+        assert!(below_horizon(Some("")).is_err());
+        assert!(below_horizon(Some("  ")).is_err());
+    }
 }
