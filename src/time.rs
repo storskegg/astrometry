@@ -314,6 +314,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_data_tables_are_finite_and_strictly_increasing() {
+        let tables: [(&str, &[(f64, f64)]); 5] = [
+            ("HORIZONS", &HORIZONS.0),
+            ("IERS", &IERS.0),
+            ("USNO", &USNO.0),
+            ("BULLETIN_A", &BULLETIN_A.0),
+            ("LEAP_SECONDS", &LEAP_SECONDS.steps),
+        ];
+        for (name, rows) in tables {
+            assert!(!rows.is_empty(), "{name} is empty");
+            for (i, &(k, v)) in rows.iter().enumerate() {
+                assert!(k.is_finite() && v.is_finite(), "{name} row {i}: {k} {v}");
+            }
+            for (i, w) in rows.windows(2).enumerate() {
+                assert!(
+                    w[0].0 < w[1].0,
+                    "{name} rows {i}, {}: {} !< {}",
+                    i + 1,
+                    w[0].0,
+                    w[1].0
+                );
+            }
+        }
+        for (i, r) in DRIFTING.iter().enumerate() {
+            assert!(
+                r.0.is_finite() && r.1.is_finite() && r.2.is_finite() && r.3.is_finite(),
+                "DRIFTING row {i}: {r:?}"
+            );
+        }
+        for (i, w) in DRIFTING.windows(2).enumerate() {
+            assert!(w[0].0 < w[1].0, "DRIFTING rows {i}, {}", i + 1);
+        }
+    }
+
+    #[test]
     fn julian_dates() {
         assert_eq!(julian_date(2000, 1, 1, 12, 0, 0.0), J2000);
         assert_eq!(julian_date(1962, 1, 19, 12, 0, 0.0), UTC_FROM);

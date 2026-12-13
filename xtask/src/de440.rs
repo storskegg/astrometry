@@ -38,6 +38,10 @@ const TO: f64 = 2524593.5;
 
 const DE440_URL: &str = "https://ssd.jpl.nasa.gov/ftp/eph/planets/bsp/de440.bsp";
 
+/// The most curl takes of de440.bsp (`--max-filesize`, which needs the server's Content-Length).
+/// Measured 2026-12-13: 119,799,808 bytes (114 MiB); about 4x that.
+const DE440_MAX_BYTES: &str = "503316480"; // 480 MiB
+
 /// SHA-256 of de440.bsp as JPL serves it, and of the two files cut from it (the deflate level
 /// is explicit, `Compression::best()`, and flate2 is pinned in Cargo.lock, so the cut is
 /// reproducible). If JPL changes the file, update all three.
@@ -63,7 +67,17 @@ fn download(path: &Path) -> Result {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let part = path.with_extension("bsp.part");
     let status = Command::new("curl")
-        .args(["-sS", "--fail", "-L", "-o"])
+        .args([
+            "-sS",
+            "--fail",
+            "-L",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+        ])
+        .args(["--max-filesize", DE440_MAX_BYTES])
+        .arg("-o")
         .arg(&part)
         .arg(DE440_URL)
         .status()

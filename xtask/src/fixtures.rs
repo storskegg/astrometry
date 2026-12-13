@@ -211,7 +211,17 @@ fn swiss_work(
         }
         eprintln!("fixtures: downloading {url}");
         let status = Command::new("curl")
-            .args(["-sS", "--fail", "-L", "-o"])
+            .args([
+                "-sS",
+                "--fail",
+                "-L",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+            ])
+            .args(["--max-filesize", DOWNLOAD_MAX_BYTES])
+            .arg("-o")
             .arg(to)
             .arg(url)
             .status()
@@ -276,9 +286,21 @@ fn run_command(cmd: &mut Command) -> Result {
     }
 }
 
+/// The most `fetch` takes of one response (curl `--max-filesize`, which needs the server's
+/// Content-Length). Measured 2026-12-13: the largest is IERS EOP 20 C04 at 5.07 MB, then USNO
+/// finals2000A.all at 3.78 MB; about 4x that.
+const FETCH_MAX_BYTES: &str = "20971520"; // 20 MiB
+
+/// The most the Swiss Ephemeris work downloads per file. Measured 2026-12-13: the largest is
+/// JPL's linux_p1550p2650.440 at 102.3 MB (the Swiss Ephemeris files are under 1.4 MB); about
+/// 4x that.
+const DOWNLOAD_MAX_BYTES: &str = "419430400"; // 400 MiB
+
 fn fetch(url: &str) -> Result<String> {
     let out = Command::new("curl")
-        .args(["-sS", "--fail", "-m", "120", "-L", url])
+        .args(["-sS", "--fail", "-m", "120", "-L", "--proto", "=https"])
+        .args(["--proto-redir", "=https", "--max-filesize", FETCH_MAX_BYTES])
+        .arg(url)
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
@@ -353,11 +375,48 @@ fn horizons_at(
         write!(url, "&{k}='{v}'").unwrap();
     }
     let text = fetch(&url.replace(' ', "%20"))?;
+    let (rows, file, coverage) = parse_horizons(&text)?;
+    eop.note(file, coverage)?;
+    Ok(rows)
+}
+
+/// The longest an `EOP file` or `EOP coverage` value may be; real ones are under 80 bytes.
+const EOP_VALUE_MAX: usize = 200;
+
+/// `value` if it can safely go in a committed fixture header: not empty, at most
+/// `EOP_VALUE_MAX` bytes, printable ASCII only.
+fn eop_value(key: &str, value: String) -> Result<String> {
+    if value.is_empty() || value.len() > EOP_VALUE_MAX {
+        return Err(format!(
+            "Horizons: {key} is empty or longer than {EOP_VALUE_MAX} bytes ({} bytes)",
+            value.len()
+        ));
+    }
+    if !value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err(format!(
+            "Horizons: {key} has characters beyond printable ASCII"
+        ));
+    }
+    Ok(value)
+}
+
+/// At most the first `max` bytes of `text`, cut on a character boundary.
+fn excerpt(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The rows of a Horizons response, and its `EOP file` and `EOP coverage` header values.
+fn parse_horizons(text: &str) -> Result<(Vec<Vec<String>>, String, String)> {
     let start = text
         .find("$$SOE")
-        .ok_or_else(|| format!("Horizons: no ephemeris:\n{}", &text[..text.len().min(2000)]))?;
-    let end = text
+        .ok_or_else(|| format!("Horizons: no ephemeris:\n{}", excerpt(text, 2000)))?;
+    let end = text[start..]
         .find("$$EOE")
+        .map(|i| start + i)
         .ok_or("Horizons: unterminated ephemeris")?;
     let header = |key: &str| {
         text[..start]
@@ -367,12 +426,18 @@ fn horizons_at(
             .map(|(_, v)| v.trim().to_string())
             .ok_or_else(|| format!("Horizons: no {key} line"))
     };
-    eop.note(header("EOP file")?, header("EOP coverage")?)?;
-    Ok(text[start + 5..end]
+    let (file, coverage) = (
+        eop_value("EOP file", header("EOP file")?)?,
+        eop_value("EOP coverage", header("EOP coverage")?)?,
+    );
+    let rows = text
+        .get(start + 5..end)
+        .ok_or("Horizons: bad ephemeris bounds")?
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| l.split(',').map(|f| f.trim().to_string()).collect())
-        .collect())
+        .collect();
+    Ok((rows, file, coverage))
 }
 
 /// The Earth's rotation from 1962: IERS's UT1 − UTC (EOP 20 C04, daily at 0h UTC) on the
@@ -841,6 +906,67 @@ fn below_horizon(elevation: Option<&str>) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GOOD: &str = "header\n\
+        EOP file: eop.261208.p270306\n\
+        EOP coverage: DATA-BASED 1962-JAN-20 TO 2026-DEC-08. PREDICTS-> 2027-MAR-05\n\
+        $$SOE\n 1, 2.5 ,x\n\n 3,4,5\n$$EOE\ntrailer\n";
+
+    #[test]
+    fn a_good_horizons_response_parses() {
+        let (rows, file, coverage) = parse_horizons(GOOD).unwrap();
+        assert_eq!(rows, vec![vec!["1", "2.5", "x"], vec!["3", "4", "5"]]);
+        assert_eq!(file, "eop.261208.p270306");
+        assert!(coverage.starts_with("DATA-BASED"), "{coverage}");
+    }
+
+    #[test]
+    fn an_error_page_with_multibyte_text_at_2000_bytes_is_an_error() {
+        // 1999 ASCII bytes, then a 2-byte char straddling byte 2000.
+        let text = format!("{}é tail", "a".repeat(1999));
+        assert!(parse_horizons(&text).is_err());
+    }
+
+    #[test]
+    fn an_end_marker_before_the_start_marker_is_an_error() {
+        let text = "EOP file: a\nEOP coverage: b\n$$EOE\n$$SOE\n1,2\n";
+        assert!(parse_horizons(text).is_err());
+    }
+
+    #[test]
+    fn eop_values_must_be_short_printable_ascii() {
+        let ok = |v: &str| eop_value("k", v.to_string());
+        assert!(ok("eop.261208.p270306").is_ok());
+        assert!(ok("DATA-BASED 1962-JAN-20 TO 2026-DEC-08. PREDICTS-> 2027-MAR-05").is_ok());
+        assert!(ok(&"a".repeat(EOP_VALUE_MAX)).is_ok());
+        assert!(ok("").is_err());
+        assert!(ok(&"a".repeat(EOP_VALUE_MAX + 1)).is_err());
+        assert!(ok("caf\u{e9}").is_err());
+        assert!(ok("a\tb").is_err());
+        assert!(ok("a\u{1b}[31mb").is_err());
+        assert!(ok("a\rb").is_err());
+    }
+
+    #[test]
+    fn a_bad_eop_header_fails_the_parse() {
+        let text = GOOD.replace("eop.261208.p270306", "eop.\u{1b}[31m");
+        assert!(parse_horizons(&text).is_err());
+        let text = GOOD.replace("EOP file: eop.261208.p270306", "EOP file:");
+        assert!(parse_horizons(&text).is_err());
+    }
+
+    #[test]
+    fn an_excerpt_stops_on_a_char_boundary() {
+        assert_eq!(excerpt("abc", 2000), "abc");
+        assert_eq!(excerpt("a\u{e9}b", 2), "a");
+        assert_eq!(excerpt("a\u{e9}b", 3), "a\u{e9}");
+    }
+
+    #[test]
+    fn a_missing_marker_is_an_error() {
+        assert!(parse_horizons("EOP file: a\n$$SOE\n1,2\n").is_err());
+        assert!(parse_horizons("nothing here").is_err());
+    }
 
     #[test]
     fn a_negative_elevation_is_below_the_horizon() {
