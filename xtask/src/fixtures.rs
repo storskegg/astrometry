@@ -221,6 +221,14 @@ fn swiss_work(
                 "=https",
             ])
             .args(["--max-filesize", DOWNLOAD_MAX_BYTES])
+            .args([
+                "--connect-timeout",
+                "30",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "60",
+            ])
             .arg("-o")
             .arg(to)
             .arg(url)
@@ -234,16 +242,12 @@ fn swiss_work(
     };
     // The Swiss Ephemeris looks for the JPL file by name in its data directory.
     let jpl = ephe.join("de440.eph");
-    download(
-        "https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de440/linux_p1550p2650.440",
-        &jpl,
-    )?;
+    checked_download(&jpl, JPL_URL, JPL_SHA256, &download)?;
     for f in ["sepl_18.se1", "semo_18.se1", "seas_18.se1"]
         .into_iter()
         .chain(files.iter().copied())
     {
-        let url = format!("https://raw.githubusercontent.com/aloistr/swisseph/master/ephe/{f}");
-        download(&url, &ephe.join(f))?;
+        swiss_file(&ephe, f, &download)?;
     }
     let venv = work.join("venv");
     let python = venv.join("bin/python");
@@ -277,6 +281,76 @@ fn swiss_work(
     Ok(())
 }
 
+/// The commit of aloistr/swisseph the data files come from. A commit, not `master`, so the
+/// hashes below stay true. Measured 2026-12-13: the files are the same at `master` then.
+const SWISS_COMMIT: &str = "e28c26536716e03c4530c93d08996e8d1fbb6a23";
+
+/// SHA-256 of each Swiss Ephemeris data file at `SWISS_COMMIT`, measured 2026-12-13 with
+/// `shasum -a 256` on a fresh download. A file not listed here is refused.
+const SWISS_SHA256: [(&str, &str); 5] = [
+    (
+        "sepl_18.se1",
+        "9f057b316b1890a7f9340d0bf92db96edbab4939dbcc54762b62f6a70a059eb0",
+    ),
+    (
+        "semo_18.se1",
+        "1ca07bd67c24374d77226180c20a4f9996cba013697894810518e7eb582ca4f7",
+    ),
+    (
+        "seas_18.se1",
+        "911a60ed2d706049dab426c03ebc58978fbef20ffd22f9ad957daa2a721e7d89",
+    ),
+    (
+        "seplm18.se1",
+        "492152385205e26ffbb3ff2a6f9f466ec817f162a4c9a1fa373a5d7b417a5e40",
+    ),
+    (
+        "semom18.se1",
+        "e3920cb18cbf756737c8429af100f6ca90a498761c65e3b87262e879c22f0566",
+    ),
+];
+
+/// Fetches the Swiss Ephemeris file `f` into `ephe` (by `download`, which leaves a file already
+/// there) and checks its SHA-256 against `SWISS_SHA256`, a file already on disk too. A file
+/// that doesn't match is deleted and is an error.
+fn swiss_file(
+    ephe: &std::path::Path,
+    f: &str,
+    download: &dyn Fn(&str, &std::path::Path) -> Result,
+) -> Result {
+    let expected = SWISS_SHA256
+        .iter()
+        .find(|(name, _)| *name == f)
+        .map(|(_, hash)| *hash)
+        .ok_or_else(|| format!("{f}: no SHA-256 is pinned for this Swiss Ephemeris file"))?;
+    let url = format!("https://raw.githubusercontent.com/aloistr/swisseph/{SWISS_COMMIT}/ephe/{f}");
+    checked_download(&ephe.join(f), &url, expected, download)
+}
+
+/// JPL's DE440 for the Swiss Ephemeris (Linux, 1550-2650), and its SHA-256. Measured
+/// 2026-12-13: 102,272,352 bytes. If JPL changes the file, update both.
+const JPL_URL: &str = "https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de440/linux_p1550p2650.440";
+const JPL_SHA256: &str = "29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062";
+
+/// Fetches `url` to `to` by `download` (which leaves a file already there) and checks its
+/// SHA-256 against `expected`, a file already on disk too. A file that doesn't match is deleted
+/// and is an error naming both hashes.
+fn checked_download(
+    to: &std::path::Path,
+    url: &str,
+    expected: &str,
+    download: &dyn Fn(&str, &std::path::Path) -> Result,
+) -> Result {
+    download(url, to)?;
+    let actual = crate::de440::sha256(to)?;
+    if actual != expected {
+        let _ = fs::remove_file(to);
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!("{name}: expected SHA-256 {expected}, got {actual}"));
+    }
+    Ok(())
+}
+
 fn run_command(cmd: &mut Command) -> Result {
     let status = cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?;
     if status.success() {
@@ -286,12 +360,14 @@ fn run_command(cmd: &mut Command) -> Result {
     }
 }
 
-/// The most `fetch` takes of one response (curl `--max-filesize`, which needs the server's
-/// Content-Length). Measured 2026-12-13: the largest is IERS EOP 20 C04 at 5.07 MB, then USNO
-/// finals2000A.all at 3.78 MB; about 4x that.
+/// The most `fetch` takes of one response (curl `--max-filesize`: curl 8.4.0 and later also
+/// stops a transfer that passes the limit when the server sent no Content-Length; older curl
+/// checks only a Content-Length the server sends). Measured 2026-12-13: the largest is IERS EOP
+/// 20 C04 at 5.07 MB, then USNO finals2000A.all at 3.78 MB; about 4x that.
 const FETCH_MAX_BYTES: &str = "20971520"; // 20 MiB
 
-/// The most the Swiss Ephemeris work downloads per file. Measured 2026-12-13: the largest is
+/// The most the Swiss Ephemeris work downloads per file (curl `--max-filesize`, enforced as for
+/// `FETCH_MAX_BYTES`). Measured 2026-12-13: the largest is
 /// JPL's linux_p1550p2650.440 at 102.3 MB (the Swiss Ephemeris files are under 1.4 MB); about
 /// 4x that.
 const DOWNLOAD_MAX_BYTES: &str = "419430400"; // 400 MiB
@@ -413,7 +489,7 @@ fn excerpt(text: &str, max: usize) -> &str {
 fn parse_horizons(text: &str) -> Result<(Vec<Vec<String>>, String, String)> {
     let start = text
         .find("$$SOE")
-        .ok_or_else(|| format!("Horizons: no ephemeris:\n{}", excerpt(text, 2000)))?;
+        .ok_or_else(|| format!("Horizons: no ephemeris:\n{:?}", excerpt(text, 2000)))?;
     let end = text[start..]
         .find("$$EOE")
         .map(|i| start + i)
@@ -960,6 +1036,80 @@ mod tests {
         assert_eq!(excerpt("abc", 2000), "abc");
         assert_eq!(excerpt("a\u{e9}b", 2), "a");
         assert_eq!(excerpt("a\u{e9}b", 3), "a\u{e9}");
+    }
+
+    // Unix only: xtask's fixture work runs on Unix dev machines, and the hash goes through shasum.
+    #[cfg(unix)]
+    #[test]
+    fn a_tampered_cached_swiss_file_is_refused_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("xtask-swiss-cached-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("sepl_18.se1"), b"not the real bytes").unwrap();
+        // Like the real closure: a file already there is left alone.
+        let skip = |_: &str, to: &std::path::Path| -> Result {
+            if to.exists() {
+                Ok(())
+            } else {
+                Err("would download".to_string())
+            }
+        };
+        let err = swiss_file(&dir, "sepl_18.se1", &skip).unwrap_err();
+        assert!(err.contains("sepl_18.se1"), "{err}");
+        assert!(err.contains("expected SHA-256 9f057b31"), "{err}");
+        assert!(err.contains("got "), "{err}");
+        assert!(!dir.join("sepl_18.se1").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Unix only: xtask's fixture work runs on Unix dev machines, and the hash goes through shasum.
+    #[cfg(unix)]
+    #[test]
+    fn a_swiss_download_with_wrong_bytes_is_refused_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("xtask-swiss-new-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let wrong = |url: &str, to: &std::path::Path| -> Result {
+            assert!(url.contains(SWISS_COMMIT), "{url}");
+            fs::write(to, b"wrong").map_err(|e| e.to_string())
+        };
+        let err = swiss_file(&dir, "seas_18.se1", &wrong).unwrap_err();
+        assert!(
+            err.contains("seas_18.se1") && err.contains("911a60ed"),
+            "{err}"
+        );
+        assert!(!dir.join("seas_18.se1").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Unix only: the hash goes through shasum.
+    #[cfg(unix)]
+    #[test]
+    fn a_tampered_cached_jpl_file_is_refused_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("xtask-jpl-cached-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("de440.eph");
+        fs::write(&to, b"not the real bytes").unwrap();
+        let skip = |_: &str, _: &std::path::Path| -> Result { Ok(()) };
+        let err = checked_download(&to, JPL_URL, JPL_SHA256, &skip).unwrap_err();
+        assert!(
+            err.contains("de440.eph") && err.contains("expected SHA-256 29915576"),
+            "{err}"
+        );
+        assert!(!to.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unpinned_swiss_file_is_refused() {
+        let dir = std::env::temp_dir();
+        let never = |_: &str, _: &std::path::Path| -> Result { panic!("downloaded") };
+        assert!(swiss_file(&dir, "other.se1", &never).is_err());
+    }
+
+    #[test]
+    fn the_no_ephemeris_excerpt_is_escaped() {
+        let err = parse_horizons("bad \u{1b}[31m response").unwrap_err();
+        assert!(!err.contains('\u{1b}'), "{err:?}");
+        assert!(err.contains("\\u{1b}"), "{err}");
     }
 
     #[test]
