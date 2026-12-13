@@ -38,7 +38,9 @@ const TO: f64 = 2524593.5;
 
 const DE440_URL: &str = "https://ssd.jpl.nasa.gov/ftp/eph/planets/bsp/de440.bsp";
 
-/// The most curl takes of de440.bsp (`--max-filesize`, which needs the server's Content-Length).
+/// The most curl takes of de440.bsp (`--max-filesize`: curl 8.4.0 and later also stops a
+/// transfer that passes the limit when the server sent no Content-Length; older curl checks
+/// only a Content-Length the server sends).
 /// Measured 2026-12-13: 119,799,808 bytes (114 MiB); about 4x that.
 const DE440_MAX_BYTES: &str = "503316480"; // 480 MiB
 
@@ -77,6 +79,14 @@ fn download(path: &Path) -> Result {
             "=https",
         ])
         .args(["--max-filesize", DE440_MAX_BYTES])
+        .args([
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "60",
+        ])
         .arg("-o")
         .arg(&part)
         .arg(DE440_URL)
@@ -103,7 +113,7 @@ fn delete(path: &Path) {
 }
 
 /// The SHA-256 of a file, by `shasum -a 256`.
-fn sha256(path: &Path) -> std::result::Result<String, String> {
+pub(crate) fn sha256(path: &Path) -> std::result::Result<String, String> {
     let out = Command::new("shasum")
         .args(["-a", "256"])
         .arg(path)
