@@ -385,8 +385,15 @@ mod tests {
     fn write(name: &str, bytes: &[u8]) -> Temp {
         let path =
             std::env::temp_dir().join(format!("astrometry-spk-{}-{name}.bsp", std::process::id()));
-        std::fs::write(&path, bytes).expect("temp file");
-        Temp(path)
+        // create_new refuses a path that exists, a symlink included.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap_or_else(|e| panic!("can't create {}: {e}", path.display()));
+        let temp = Temp(path);
+        std::io::Write::write_all(&mut file, bytes).expect("temp file");
+        temp
     }
 
     /// Opens the file and asks for a state; the first error either gives.
