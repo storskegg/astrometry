@@ -1,6 +1,8 @@
 //! JPL SPK files: the DAF container and its Chebyshev segments (types 2 and 3), as JPL's DE
-//! ephemerides are distributed (de440.bsp and the like).
+//! ephemerides are distributed (de440.bsp and the like). A malformed file gives an error,
+//! never a panic.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -43,6 +45,8 @@ pub struct Records {
 #[derive(Debug)]
 pub struct Spk {
     file: Mutex<File>,
+    /// The file's length in bytes, from when it was opened.
+    len: u64,
     segments: Vec<Segment>,
     /// The last record read, by segment index and record number.
     cache: Mutex<Option<(usize, usize, Vec<f64>)>>,
@@ -89,9 +93,22 @@ fn i32_at(b: &[u8], i: usize) -> i32 {
     i32::from_le_bytes(b[i..i + 4].try_into().expect("four bytes"))
 }
 
+/// A word count or address from the file: whole, finite and not negative.
+fn whole(x: f64) -> Option<usize> {
+    (x.is_finite() && x >= 0.0).then_some(x as usize)
+}
+
+fn format_err(why: &str) -> Error {
+    Error::Format(why.into())
+}
+
 impl Spk {
     pub fn open(path: impl AsRef<Path>) -> Result<Spk, Error> {
         let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        if len < RECORD as u64 {
+            return Err(format_err("file shorter than one record"));
+        }
         let mut rec = vec![0u8; RECORD];
         file.read_exact(&mut rec)?;
         if &rec[..8] != b"DAF/SPK " {
@@ -104,34 +121,50 @@ impl Spk {
         if (nd, ni) != (2, 6) {
             return Err(Error::Format(format!("ND {nd}, NI {ni}; want 2 and 6")));
         }
-        let mut next = i32_at(&rec, 76) as usize;
+        let mut next = usize::try_from(i32_at(&rec, 76))
+            .map_err(|_| format_err("negative summary record number"))?;
         let summary_doubles = nd + ni.div_ceil(2);
+        let most = (RECORD - 24) / (summary_doubles * 8);
+        let mut seen = HashSet::new();
         let mut segments = Vec::new();
         while next != 0 {
-            file.seek(SeekFrom::Start(((next - 1) * RECORD) as u64))?;
+            // A repeated record is a loop; so at most one visit per record of the file.
+            if !seen.insert(next) {
+                return Err(format_err("summary records loop"));
+            }
+            let end = next
+                .checked_mul(RECORD)
+                .filter(|end| *end as u64 <= len)
+                .ok_or_else(|| format_err("summary record past the end of the file"))?;
+            file.seek(SeekFrom::Start((end - RECORD) as u64))?;
             file.read_exact(&mut rec)?;
-            let count = f64_at(&rec, 16) as usize;
+            let count = whole(f64_at(&rec, 16))
+                .filter(|count| *count <= most)
+                .ok_or_else(|| format_err("summary count doesn't fit its record"))?;
             for i in 0..count {
                 let o = 24 + i * summary_doubles * 8;
                 let ints = |k: usize| i32_at(&rec, o + 16 + 4 * k);
+                // A negative address becomes 0, which a type 2 or 3 segment is refused for.
+                let address = |k: usize| usize::try_from(ints(k)).unwrap_or(0);
                 segments.push(Segment {
                     start: f64_at(&rec, o),
                     end: f64_at(&rec, o + 8),
                     target: ints(0),
                     center: ints(1),
                     kind: ints(3),
-                    begin: ints(4) as usize,
-                    finish: ints(5) as usize,
+                    begin: address(4),
+                    finish: address(5),
                     init: 0.0,
                     interval: 0.0,
                     record_size: 0,
                     records: 0,
                 });
             }
-            next = f64_at(&rec, 0) as usize;
+            next = whole(f64_at(&rec, 0)).ok_or_else(|| format_err("bad summary record number"))?;
         }
         let spk = Spk {
             file: Mutex::new(file),
+            len,
             segments,
             cache: Mutex::new(None),
         };
@@ -140,18 +173,43 @@ impl Spk {
             if !matches!(s.kind, 2 | 3) {
                 continue;
             }
-            let t = spk.words(s.finish - 3, 4)?;
-            (s.init, s.interval, s.record_size, s.records) =
-                (t[0], t[1], t[2] as usize, t[3] as usize);
+            let components = if s.kind == 2 { 3 } else { 6 };
+            let trailer = s
+                .finish
+                .checked_sub(3)
+                .filter(|at| *at > s.begin && s.begin >= 1)
+                .ok_or_else(|| format_err("segment addresses out of order"))?;
+            let t = spk.words(trailer, 4)?;
+            let record_size = whole(t[2]).filter(|n| *n >= 2 + components);
+            let records = whole(t[3]).filter(|n| *n >= 1);
+            let (Some(record_size), Some(records)) = (record_size, records) else {
+                return Err(format_err("segment has no records or too small a record"));
+            };
+            if !(t[0].is_finite() && t[1].is_finite() && t[1] > 0.0) {
+                return Err(format_err("segment interval isn't a positive number"));
+            }
+            // The records have to fit between the segment's start and its trailer.
+            if records
+                .checked_mul(record_size)
+                .is_none_or(|words| words > trailer - s.begin)
+            {
+                return Err(format_err("segment records overrun the segment"));
+            }
+            (s.init, s.interval, s.record_size, s.records) = (t[0], t[1], record_size, records);
         }
         Ok(Spk { segments, ..spk })
     }
 
     /// `n` words from word `at` (1-based).
     fn words(&self, at: usize, n: usize) -> Result<Vec<f64>, Error> {
+        let past = at
+            .checked_sub(1)
+            .and_then(|from| Some((from, from.checked_add(n)?.checked_mul(8)?)))
+            .filter(|(_, end)| *end as u64 <= self.len)
+            .ok_or_else(|| format_err("word address outside the file"))?;
         let mut b = vec![0u8; n * 8];
         let mut file = self.file.lock().expect("not poisoned");
-        file.seek(SeekFrom::Start(((at - 1) * 8) as u64))?;
+        file.seek(SeekFrom::Start((past.0 * 8) as u64))?;
         file.read_exact(&mut b)?;
         Ok((0..n).map(|i| f64_at(&b, i * 8)).collect())
     }
@@ -188,7 +246,11 @@ impl Spk {
         let mut cache = self.cache.lock().expect("not poisoned");
         let hit = matches!(&*cache, Some((ci, cr, _)) if *ci == i && *cr == r);
         if !hit {
-            let words = self.words(s.begin + r * s.record_size, s.record_size)?;
+            let at = r
+                .checked_mul(s.record_size)
+                .and_then(|o| o.checked_add(s.begin))
+                .ok_or_else(|| format_err("record address overflows"))?;
+            let words = self.words(at, s.record_size)?;
             *cache = Some((i, r, words));
         }
         let rec = &cache.as_ref().expect("filled").2;
@@ -227,12 +289,16 @@ impl Spk {
         if s.kind != 2 {
             return Err(Error::Format(format!("segment type {}, want 2", s.kind)));
         }
-        let first = ((et0 - s.init) / s.interval).floor() as usize;
-        let last = (((et1 - s.init) / s.interval).ceil() as usize).min(s.records);
+        let first = (((et0 - s.init) / s.interval).floor() as usize).min(s.records);
+        let last = (((et1 - s.init) / s.interval).ceil() as usize).clamp(first, s.records);
         let n = (s.record_size - 2) / 3;
         let mut records = Vec::with_capacity(last - first);
         for r in first..last {
-            let words = self.words(s.begin + r * s.record_size, s.record_size)?;
+            let at = r
+                .checked_mul(s.record_size)
+                .and_then(|o| o.checked_add(s.begin))
+                .ok_or_else(|| format_err("record address overflows"))?;
+            let words = self.words(at, s.record_size)?;
             let (mid, radius) = (words[0], words[1]);
             let start = s.init + r as f64 * s.interval;
             if (mid - (start + s.interval / 2.0)).abs() > 1e-6
@@ -262,5 +328,223 @@ impl Spk {
         let start = s.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
         let end = s.iter().map(|s| s.end).fold(f64::NEG_INFINITY, f64::max);
         (!s.is_empty()).then(|| (2451545.0 + start / 86400.0, 2451545.0 + end / 86400.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_f64(b: &mut [u8], at: usize, v: f64) {
+        b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn put_i32(b: &mut [u8], at: usize, v: i32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// Word `w` (1-based) as a byte offset.
+    fn word(w: usize) -> usize {
+        (w - 1) * 8
+    }
+
+    /// A three-record file: the header, a summary record with one type 2 segment, and its
+    /// data (one record of one coefficient each for x, y, z: 1, 2, 3).
+    fn valid() -> Vec<u8> {
+        let mut b = vec![0u8; 3 * RECORD];
+        b[..8].copy_from_slice(b"DAF/SPK ");
+        put_i32(&mut b, 8, 2);
+        put_i32(&mut b, 12, 6);
+        put_i32(&mut b, 76, 2);
+        b[88..96].copy_from_slice(b"LTL-IEEE");
+        let s = RECORD;
+        put_f64(&mut b, s + 16, 1.0);
+        put_f64(&mut b, s + 24, -100.0);
+        put_f64(&mut b, s + 32, 100.0);
+        for (k, v) in [1, 0, 1, 2, 257, 265].into_iter().enumerate() {
+            put_i32(&mut b, s + 40 + 4 * k, v);
+        }
+        for (k, v) in [0.0, 100.0, 1.0, 2.0, 3.0].into_iter().enumerate() {
+            put_f64(&mut b, word(257 + k), v);
+        }
+        for (k, v) in [-100.0, 200.0, 5.0, 1.0].into_iter().enumerate() {
+            put_f64(&mut b, word(262 + k), v);
+        }
+        b
+    }
+
+    /// Removes its file when dropped.
+    struct Temp(std::path::PathBuf);
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn write(name: &str, bytes: &[u8]) -> Temp {
+        let path =
+            std::env::temp_dir().join(format!("astrometry-spk-{}-{name}.bsp", std::process::id()));
+        std::fs::write(&path, bytes).expect("temp file");
+        Temp(path)
+    }
+
+    /// Opens the file and asks for a state; the first error either gives.
+    fn failure(name: &str, bytes: &[u8]) -> Error {
+        let file = write(name, bytes);
+        match Spk::open(&file.0) {
+            Err(e) => e,
+            Ok(spk) => spk
+                .state(1, 0, 2451545.0)
+                .expect_err("a malformed file should give an error"),
+        }
+    }
+
+    fn assert_format(name: &str, bytes: &[u8]) {
+        let e = failure(name, bytes);
+        assert!(matches!(e, Error::Format(_)), "{name}: {e:?}");
+    }
+
+    #[test]
+    fn a_valid_file_reads() {
+        let file = write("valid", &valid());
+        let spk = Spk::open(&file.0).expect("opens");
+        let (pos, vel) = spk.state(1, 0, 2451545.0).expect("state");
+        assert_eq!((pos, vel), ([1.0, 2.0, 3.0], [0.0; 3]));
+    }
+
+    #[test]
+    fn count_too_large() {
+        let mut b = valid();
+        put_f64(&mut b, RECORD + 16, 1000.0);
+        assert_format("count", &b);
+    }
+
+    #[test]
+    fn count_not_a_number() {
+        let mut b = valid();
+        put_f64(&mut b, RECORD + 16, f64::NAN);
+        assert_format("count-nan", &b);
+    }
+
+    #[test]
+    fn pointer_loop() {
+        let mut b = valid();
+        put_f64(&mut b, RECORD + 16, 0.0);
+        put_f64(&mut b, RECORD, 2.0);
+        assert_format("loop", &b);
+    }
+
+    #[test]
+    fn longer_pointer_loop() {
+        let mut b = valid();
+        b.resize(4 * RECORD, 0);
+        put_f64(&mut b, RECORD, 4.0);
+        put_f64(&mut b, 3 * RECORD, 2.0);
+        assert_format("loop2", &b);
+    }
+
+    #[test]
+    fn negative_first_pointer() {
+        let mut b = valid();
+        put_i32(&mut b, 76, -1);
+        assert_format("neg-first", &b);
+    }
+
+    #[test]
+    fn negative_chain_pointer() {
+        let mut b = valid();
+        put_f64(&mut b, RECORD, -5.0);
+        assert_format("neg-chain", &b);
+    }
+
+    #[test]
+    fn pointer_past_the_end() {
+        let mut b = valid();
+        put_i32(&mut b, 76, 400);
+        assert_format("past-end", &b);
+    }
+
+    #[test]
+    fn finish_too_small() {
+        for finish in [0, 2, 3, -7] {
+            let mut b = valid();
+            put_i32(&mut b, RECORD + 40 + 20, finish);
+            assert_format(&format!("finish{finish}"), &b);
+        }
+    }
+
+    #[test]
+    fn begin_zero_or_negative() {
+        for begin in [0, -3] {
+            let mut b = valid();
+            put_i32(&mut b, RECORD + 40 + 16, begin);
+            assert_format(&format!("begin{begin}"), &b);
+        }
+    }
+
+    #[test]
+    fn word_address_past_the_end() {
+        let mut b = valid();
+        put_i32(&mut b, RECORD + 40 + 16, 10_000);
+        put_i32(&mut b, RECORD + 40 + 20, 10_008);
+        assert_format("words-past-end", &b);
+    }
+
+    #[test]
+    fn trailer_past_the_end() {
+        let mut b = valid();
+        put_i32(&mut b, RECORD + 40 + 20, 100_000);
+        assert_format("trailer-past-end", &b);
+    }
+
+    #[test]
+    fn no_records() {
+        let mut b = valid();
+        put_f64(&mut b, word(265), 0.0);
+        assert_format("no-records", &b);
+    }
+
+    #[test]
+    fn bad_interval() {
+        for (k, interval) in [0.0, -200.0, f64::NAN, f64::INFINITY]
+            .into_iter()
+            .enumerate()
+        {
+            let mut b = valid();
+            put_f64(&mut b, word(263), interval);
+            assert_format(&format!("interval{k}"), &b);
+        }
+    }
+
+    #[test]
+    fn bad_record_size() {
+        for (k, size) in [0.0, 1.0, 4.0, 1e18, f64::MAX, -5.0, f64::NAN]
+            .into_iter()
+            .enumerate()
+        {
+            let mut b = valid();
+            put_f64(&mut b, word(264), size);
+            assert_format(&format!("size{k}"), &b);
+        }
+    }
+
+    #[test]
+    fn type_three_needs_six_components() {
+        let mut b = valid();
+        put_i32(&mut b, RECORD + 40 + 12, 3);
+        assert_format("type3", &b);
+    }
+
+    #[test]
+    fn more_records_than_words() {
+        let mut b = valid();
+        put_f64(&mut b, word(265), 1e15);
+        assert_format("many-records", &b);
+    }
+
+    #[test]
+    fn short_file() {
+        assert_format("short", &valid()[..500]);
     }
 }
