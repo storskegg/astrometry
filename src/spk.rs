@@ -255,6 +255,9 @@ impl Spk {
         }
         let rec = &cache.as_ref().expect("filled").2;
         let (mid, radius) = (rec[0], rec[1]);
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(format_err("record radius isn't a positive number"));
+        }
         let components = if s.kind == 2 { 3 } else { 6 };
         let n = (s.record_size - 2) / components;
         let x = (et - mid) / radius;
@@ -548,6 +551,18 @@ mod tests {
         let mut b = valid();
         put_f64(&mut b, word(265), 1e15);
         assert_format("many-records", &b);
+    }
+
+    #[test]
+    fn record_radius_zero() {
+        for (k, radius) in [0.0, -100.0, f64::NAN, f64::INFINITY]
+            .into_iter()
+            .enumerate()
+        {
+            let mut b = valid();
+            put_f64(&mut b, word(258), radius);
+            assert_format(&format!("radius{k}"), &b);
+        }
     }
 
     #[test]
