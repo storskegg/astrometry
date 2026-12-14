@@ -666,8 +666,9 @@ const ELP_MIRROR: &str = "https://raw.githubusercontent.com/THRASTRO/ephem.js/2f
 fn theories() -> Result {
     for body in ["sun", "mer", "ven", "ear", "mar", "jup", "sat"] {
         let url = format!("https://ftp.imcce.fr/pub/ephem/planets/vsop87/VSOP87E.{body}");
-        let text = retry(&url)?;
-        write_file(&format!("data/vsop87/VSOP87E.{body}"), &text)?;
+        let name = format!("VSOP87E.{body}");
+        let text = pinned_fetch(&name, &url, &retry)?;
+        write_file(&format!("data/vsop87/{name}"), &text)?;
     }
     for f in [
         "ELP_MAIN.S1",
@@ -677,10 +678,121 @@ fn theories() -> Result {
         "ELP_PERT.S2",
         "ELP_PERT.S3",
     ] {
-        let text = retry(&format!("{ELP_MIRROR}/{f}"))?;
+        let text = pinned_fetch(f, &format!("{ELP_MIRROR}/{f}"), &retry)?;
         write_file(&format!("data/elpmpp02/{f}"), &text)?;
     }
     Ok(())
+}
+
+/// SHA-256 of the static inputs (files that never change upstream), as served on 2026-12-14
+/// and measured with `shasum -a 256` on a fresh download; the committed copies in `data/` are
+/// byte-identical to them. A mismatch means the source changed: look upstream before
+/// re-pinning. A name not listed here is refused. Keyed by file name: the ELP/MPP02 files from
+/// `ELP_MIRROR`, the VSOP87E files from IMCCE, the IERS Conventions' `tab5.3*` tables.
+const STATIC_SHA256: [(&str, &str); 15] = [
+    (
+        "ELP_MAIN.S1",
+        "3602147c43b77f86394c9034ea0e66807c6a674eeac87ada2a23aecd328706f1",
+    ),
+    (
+        "ELP_MAIN.S2",
+        "c06fca782f973a5365a4a19dd8b8a2a5ce711063e007ad929be6206686e459b8",
+    ),
+    (
+        "ELP_MAIN.S3",
+        "22f2cebde62d7451bc984ea67716b32091848c6f33ce746a9d1ba5de76074a56",
+    ),
+    (
+        "ELP_PERT.S1",
+        "222b2895f476370e93b05c50bc207d5f637ca3cd7002f848054ff44b9f1742ba",
+    ),
+    (
+        "ELP_PERT.S2",
+        "0fd9af9d5e79fb9315c2ea295c8abe8f1ca385401fa93c8a032d64eb45c7d209",
+    ),
+    (
+        "ELP_PERT.S3",
+        "15123e2eb0683ebffacc2b67339693532060a4db1f9c26eba502e0dad941d216",
+    ),
+    (
+        "VSOP87E.sun",
+        "ef9fe6239d8c2c9b451dfd8dfa5fbaf1427003cf0d58e995a3c36c4e590cfbbc",
+    ),
+    (
+        "VSOP87E.mer",
+        "edc57deaaaab9a44f08de65446ec059d10f8317d54c8985165068cd4e2f0c69e",
+    ),
+    (
+        "VSOP87E.ven",
+        "f50c1adb4bf1fe0bb3282cdccabaa1998e2b6e0f64e2aa347300db87ae3ede95",
+    ),
+    (
+        "VSOP87E.ear",
+        "d0781ee55a8215787c5d3dfc020a4c9f2ca61c1dbd8f7d67d5a96e6f7b47b5cb",
+    ),
+    (
+        "VSOP87E.mar",
+        "77977d409aa3a88c24321a47634dbd55a9afdc799a179977e7ab1919339da36e",
+    ),
+    (
+        "VSOP87E.jup",
+        "cad69c1c50a9e0e37192cd8de2cc03d91f29fd895b57650e226326d6bda0af65",
+    ),
+    (
+        "VSOP87E.sat",
+        "e32bee854f545af10f97291a4fe185fdd0ce1bd2727b92b1455f0cd5e610b70e",
+    ),
+    (
+        "tab5.3a.txt",
+        "6da73bfe10873ac815520d00fffd67114d647a34afebc5946cfc275e73693f32",
+    ),
+    (
+        "tab5.3b.txt",
+        "f0dff02c78809b629cc64e2a9fbeffaea5ae20f67e1a62a0ed966f8624807557",
+    ),
+];
+
+/// SHA-256 of `text`'s bytes, by piping them to `shasum -a 256 -` (no file).
+fn sha256_text(text: &str) -> Result<String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = Command::new("shasum")
+        .args(["-a", "256", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("shasum: {e}"))?;
+    // shasum prints nothing until it has read all of stdin, so writing first can't block.
+    let mut stdin = child.stdin.take().ok_or("shasum: no stdin")?;
+    stdin
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("shasum: {e}"))?;
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("shasum: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("shasum: {}", out.status));
+    }
+    let hash = String::from_utf8_lossy(&out.stdout);
+    Ok(hash.split_whitespace().next().unwrap_or("").to_string())
+}
+
+/// The static input `name` at `url`, by `get`, checked against `STATIC_SHA256`. A name that
+/// isn't pinned is refused before fetching; text that doesn't match is an error naming the URL
+/// and both hashes.
+fn pinned_fetch(name: &str, url: &str, get: &dyn Fn(&str) -> Result<String>) -> Result<String> {
+    let expected = STATIC_SHA256
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, hash)| *hash)
+        .ok_or_else(|| format!("{name}: no SHA-256 is pinned for this file"))?;
+    let text = get(url)?;
+    let actual = sha256_text(&text)?;
+    if actual != expected {
+        return Err(format!("{url}: expected SHA-256 {expected}, got {actual}"));
+    }
+    Ok(text)
 }
 
 /// `fetch`, tried a few times: some of the sources' servers are flaky.
@@ -702,16 +814,7 @@ fn nutation() -> Result {
         let url = format!(
             "https://iers-conventions.obspm.fr/content/chapter5/additional_info/tab{t}.txt"
         );
-        let mut last = String::new();
-        let text = (0..6).find_map(|_| match fetch(&url) {
-            Ok(text) => Some(text),
-            Err(e) => {
-                last = e;
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                None
-            }
-        });
-        let text = text.ok_or(last)?;
+        let text = pinned_fetch(&format!("tab{t}.txt"), &url, &retry)?;
         write_file(&format!("data/iers-tab{t}.txt"), &text)?;
     }
     Ok(())
@@ -1103,6 +1206,35 @@ mod tests {
         let dir = std::env::temp_dir();
         let never = |_: &str, _: &std::path::Path| -> Result { panic!("downloaded") };
         assert!(swiss_file(&dir, "other.se1", &never).is_err());
+    }
+
+    // Unix only: the hash goes through shasum.
+    #[cfg(unix)]
+    #[test]
+    fn a_static_input_that_differs_from_its_pin_is_refused() {
+        let url = "https://example.test/ELP_MAIN.S1";
+        let wrong = |_: &str| -> Result<String> { Ok("not the real text".to_string()) };
+        let err = pinned_fetch("ELP_MAIN.S1", url, &wrong).unwrap_err();
+        assert!(err.contains(url), "{err}");
+        assert!(err.contains("expected SHA-256 3602147c"), "{err}");
+        assert!(err.contains("got "), "{err}");
+    }
+
+    // Unix only: the hash goes through shasum.
+    #[cfg(unix)]
+    #[test]
+    fn fetched_text_is_hashed_by_its_bytes() {
+        let text = "abc\n";
+        assert_eq!(
+            sha256_text(text).unwrap(),
+            "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
+        );
+    }
+
+    #[test]
+    fn an_unpinned_static_input_is_refused_before_fetching() {
+        let never = |_: &str| -> Result<String> { panic!("fetched") };
+        assert!(pinned_fetch("VSOP87E.nep", "https://example.test/x", &never).is_err());
     }
 
     #[test]
