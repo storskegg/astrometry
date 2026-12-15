@@ -1,13 +1,13 @@
 //! Quantities derived from positions: speeds in longitude, the lunar nodes, and how the Moon
 //! is lit.
 
-use crate::apparent::apparent;
+use crate::apparent::{Epoch, apparent};
 use crate::nutation::nutation;
 use crate::precession::{gcrs_to_ecliptic_of_date, gcrs_to_true_equator};
 use crate::source::{AU, Body, Source};
 use crate::spk;
 use crate::time::{centuries, tdb_minus_tt};
-use crate::vector::{cross, sub};
+use crate::vector::{Mat3, Vec3, cross, sub};
 
 /// The step of the symmetric differences, days.
 pub const STEP: f64 = 0.01;
@@ -25,12 +25,32 @@ pub fn speed(src: &dyn Source, body: Body, tt: f64) -> Result<f64, spk::Error> {
     Ok(diff(b, a) / (2.0 * STEP))
 }
 
+/// [`speed`] from the epochs at `tt − STEP` (`before`) and `tt + STEP` (`after`), which a chart
+/// that asks for many bodies makes once each; the result is `speed`'s, bit for bit.
+pub fn speed_between(
+    src: &dyn Source,
+    body: Body,
+    before: &Epoch,
+    after: &Epoch,
+) -> Result<f64, spk::Error> {
+    let a = before.apparent(src, body)?.longitude;
+    let b = after.apparent(src, body)?.longitude;
+    Ok(diff(b, a) / (2.0 * STEP))
+}
+
+/// The declination, degrees, of the apparent GCRS `direction` on the true equator of date, given
+/// as `equator`, [`gcrs_to_true_equator`] at that date: [`declination`] with the matrix made
+/// once per date.
+pub fn declination_of(equator: &Mat3, direction: Vec3) -> f64 {
+    let z = equator.apply(direction)[2];
+    z.clamp(-1.0, 1.0).asin().to_degrees()
+}
+
 /// The apparent declination of `body` at TT Julian date `tt`, degrees, north positive: the
 /// apparent direction (as [`apparent`] has it) on the true equator of date.
 pub fn declination(src: &dyn Source, body: Body, tt: f64) -> Result<f64, spk::Error> {
     let d = apparent(src, body, tt)?.direction;
-    let z = gcrs_to_true_equator(tt).apply(d)[2];
-    Ok(z.clamp(-1.0, 1.0).asin().to_degrees())
+    Ok(declination_of(&gcrs_to_true_equator(tt), d))
 }
 
 /// The speed of `body`'s apparent declination at TT Julian date `tt`, degrees per day
