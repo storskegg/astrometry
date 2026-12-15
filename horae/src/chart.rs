@@ -71,14 +71,14 @@
 
 use std::fmt;
 
-use astrometry::apparent::{Apparent, apparent};
+use astrometry::apparent::{Apparent, Epoch};
 use astrometry::derived::{
-    STEP, declination as body_declination, declination_speed as body_declination_speed, diff,
-    ecliptic_declination, mean_apogee, mean_apogee_latitude, mean_apogee_speed, mean_node,
+    STEP, declination_of as body_declination_of, diff, ecliptic_declination, mean_apogee, mean_apogee_latitude, mean_apogee_speed, mean_node,
     mean_node_speed, true_node,
 };
 use astrometry::precession::gcrs_to_true_equator;
 use astrometry::source::{Body, Source};
+use astrometry::vector::Mat3;
 
 use crate::angles::angles;
 use crate::aspect::angle as separation;
@@ -349,7 +349,9 @@ pub fn positions(
         None
     };
     // The outer planets are the ephemeris' own, as `crate::Position::at` takes the planets.
+    // Each date's work is done once for all of them.
     let mut outer = Vec::new();
+    let mut dates: Option<[Epoch; 3]> = None;
     for &point in points {
         let body = match point {
             Point::Uranus => Body::Uranus,
@@ -357,10 +359,21 @@ pub fn positions(
             Point::Pluto => Body::Pluto,
             _ => continue,
         };
-        let longitude = astrometry::apparent::apparent(src, body, tt)?.longitude;
+        let [before, now, after] = match dates {
+            Some(d) => d,
+            None => {
+                let d = epochs(src, tt)?;
+                dates = Some(d);
+                d
+            }
+        };
+        let longitude = now.apparent(src, body)?.longitude;
         outer.push((
             point,
-            (longitude, astrometry::derived::speed(src, body, tt)?),
+            (
+                longitude,
+                astrometry::derived::speed_between(src, body, &before, &after)?,
+            ),
         ));
     }
     Ok(assemble(points, tt, lat, lon, |point| match point {
@@ -606,12 +619,50 @@ pub fn declinations(
         return Err(Error::Unavailable(p));
     }
     let node = |t| Ok(true_node(src, t)?);
+    // Each date's work, once for all the bodies.
+    let mut dates: Option<Dates> = None;
     declinations_of(points, tt, lat, lon, &node, |body| {
-        Ok((
-            body_declination(src, body, tt)?,
-            body_declination_speed(src, body, tt)?,
-        ))
+        let d = match &dates {
+            Some(d) => d,
+            None => dates.insert(Dates::new(src, tt)?),
+        };
+        let dec = |i: usize| -> Result<f64, Error> {
+            let a = d.epochs[i].apparent(src, body)?;
+            Ok(body_declination_of(&d.equators[i], a.direction))
+        };
+        let (before, now, after) = (dec(0)?, dec(1)?, dec(2)?);
+        Ok((now, (after - before) / (2.0 * STEP)))
     })
+}
+
+/// The epochs at `tt − STEP`, `tt` and `tt + STEP`.
+fn epochs(src: &dyn Source, tt: f64) -> Result<[Epoch; 3], Error> {
+    Ok([
+        Epoch::new(src, tt - STEP)?,
+        Epoch::new(src, tt)?,
+        Epoch::new(src, tt + STEP)?,
+    ])
+}
+
+/// What the three dates `tt − STEP`, `tt` and `tt + STEP` share among bodies: their epochs and
+/// the matrices to the true equator.
+struct Dates {
+    epochs: [Epoch; 3],
+    equators: [Mat3; 3],
+}
+
+impl Dates {
+    fn new(src: &dyn Source, tt: f64) -> Result<Dates, Error> {
+        let epochs = epochs(src, tt)?;
+        Ok(Dates {
+            epochs,
+            equators: [
+                gcrs_to_true_equator(tt - STEP),
+                gcrs_to_true_equator(tt),
+                gcrs_to_true_equator(tt + STEP),
+            ],
+        })
+    }
 }
 
 /// The declinations of `points`, taking each planet's declination and speed from `body` and
@@ -683,12 +734,19 @@ pub fn frame(
         return Err(Error::Unavailable(p));
     }
     let dates = [tt - STEP, tt, tt + STEP];
+    // Each date's work, once for all the bodies (if any is asked for).
+    let shared = if points.iter().any(|p| p.body().is_some()) {
+        Some(Dates::new(src, tt)?)
+    } else {
+        None
+    };
     // Each body asked for, apparent at the three dates, once.
     let mut seen: Vec<(Body, [Apparent; 3])> = Vec::new();
     for body in points.iter().filter_map(|p| p.body()) {
         if !seen.iter().any(|(b, _)| *b == body) {
-            let at = |t| apparent(src, body, t);
-            seen.push((body, [at(dates[0])?, at(dates[1])?, at(dates[2])?]));
+            let d = shared.as_ref().expect("a body is asked for");
+            let at = |i: usize| d.epochs[i].apparent(src, body);
+            seen.push((body, [at(0)?, at(1)?, at(2)?]));
         }
     }
     let apparent_of = |body: Body| &seen.iter().find(|(b, _)| *b == body).expect("computed").1;
@@ -732,10 +790,8 @@ pub fn frame(
 
     let declinations = declinations_of(points, tt, lat, lon, &node_at, |body| {
         let a = apparent_of(body);
-        let dec = |i: usize| {
-            let z = gcrs_to_true_equator(dates[i]).apply(a[i].direction)[2];
-            z.clamp(-1.0, 1.0).asin().to_degrees()
-        };
+        let equators = &shared.as_ref().expect("a body is asked for").equators;
+        let dec = |i: usize| body_declination_of(&equators[i], a[i].direction);
         Ok((dec(1), (dec(2) - dec(0)) / (2.0 * STEP)))
     })?;
     Ok(Frame {
@@ -1875,6 +1931,45 @@ mod frame_tests {
                     assert_eq!(a.out_of_bounds, b.out_of_bounds);
                 }
             }
+        }
+    }
+
+    // The bodies' numbers from `frame`, `positions_in` and `declinations`, which share each
+    // date's work, equal those of astrometry's free functions, which don't, in every bit.
+    #[test]
+    fn shared_dates_equal_the_free_functions_in_bits() {
+        let points: Vec<Point> = Point::ALL
+            .iter()
+            .copied()
+            .filter(|p| p.available())
+            .collect();
+        let (lat, lon) = (43.07, -89.4);
+        for tt in [2396758.25, 2451545.0, 2461370.123, 2524593.9] {
+            let f = frame(&Builtin, tt, lat, lon, &points, Zodiac::Tropical).unwrap();
+            let ps = positions_in(&Builtin, tt, lat, lon, &points, Zodiac::Tropical).unwrap();
+            let ds = declinations(&Builtin, tt, lat, lon, &points).unwrap();
+            let mut checked = 0;
+            for (i, p) in points.iter().enumerate() {
+                let Some(b) = p.body() else { continue };
+                checked += 1;
+                let lon_ = astrometry::apparent::apparent(&Builtin, b, tt)
+                    .unwrap()
+                    .longitude;
+                let speed = astrometry::derived::speed(&Builtin, b, tt).unwrap();
+                let dec = astrometry::derived::declination(&Builtin, b, tt).unwrap();
+                let dspeed = astrometry::derived::declination_speed(&Builtin, b, tt).unwrap();
+                for pos in [&f.positions[i], &ps[i]] {
+                    assert_eq!(pos.point, *p);
+                    assert_eq!(pos.longitude.to_bits(), lon_.to_bits(), "{tt} {p:?}");
+                    assert_eq!(pos.speed.to_bits(), speed.to_bits(), "{tt} {p:?}");
+                }
+                for d in [&f.declinations[i], &ds[i]] {
+                    assert_eq!(d.point, *p);
+                    assert_eq!(d.declination.to_bits(), dec.to_bits(), "{tt} {p:?}");
+                    assert_eq!(d.speed.to_bits(), dspeed.to_bits(), "{tt} {p:?}");
+                }
+            }
+            assert!(checked >= 10, "{checked} bodies");
         }
     }
 
