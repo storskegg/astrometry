@@ -78,12 +78,20 @@ pub struct Epoch {
     earth: Vec3,
     earth_v: Vec3,
     sun: Vec3,
-    to_ecliptic: Mat3,
+    // Made by `new` only: `direction` has no use for it.
+    to_ecliptic: Option<Mat3>,
 }
 
 impl Epoch {
     /// The shared state at TT Julian date `tt`.
     pub fn new(src: &dyn Source, tt: f64) -> Result<Epoch, spk::Error> {
+        let mut epoch = Epoch::states(src, tt)?;
+        epoch.to_ecliptic = Some(precession::gcrs_to_ecliptic_of_date(tt));
+        Ok(epoch)
+    }
+
+    /// The epoch without the matrix to the ecliptic, for [`direction`], which doesn't use it.
+    fn states(src: &dyn Source, tt: f64) -> Result<Epoch, spk::Error> {
         // TDB, and the light time, as seconds from `tt`, not added to it (see
         // `Source::state_after`).
         let tdb_tt = tdb_minus_tt(tt);
@@ -95,7 +103,7 @@ impl Epoch {
             earth,
             earth_v,
             sun,
-            to_ecliptic: precession::gcrs_to_ecliptic_of_date(tt),
+            to_ecliptic: None,
         })
     }
 
@@ -134,7 +142,10 @@ impl Epoch {
     /// epoch was made from.
     pub fn apparent(&self, src: &dyn Source, body: Body) -> Result<Apparent, spk::Error> {
         let (p, distance) = self.direction(src, body)?;
-        let ecl = self.to_ecliptic.apply(p);
+        let ecl = self
+            .to_ecliptic
+            .expect("made by `new`")
+            .apply(p);
         let longitude = ecl[1].atan2(ecl[0]).to_degrees().rem_euclid(360.0);
         let latitude = ecl[2].clamp(-1.0, 1.0).asin().to_degrees();
         Ok(Apparent {
@@ -149,7 +160,7 @@ impl Epoch {
 /// The apparent direction of `body` in GCRS axes (a unit vector) and its light-time distance,
 /// au, at TT Julian date `tt`.
 pub(crate) fn direction(src: &dyn Source, body: Body, tt: f64) -> Result<(Vec3, f64), spk::Error> {
-    Epoch::new(src, tt)?.direction(src, body)
+    Epoch::states(src, tt)?.direction(src, body)
 }
 
 /// The apparent geocentric position of `body` at TT Julian date `tt`.
