@@ -73,8 +73,8 @@ use std::fmt;
 
 use astrometry::apparent::{Apparent, Epoch};
 use astrometry::derived::{
-    STEP, declination_of as body_declination_of, diff, ecliptic_declination, mean_apogee, mean_apogee_latitude, mean_apogee_speed, mean_node,
-    mean_node_speed, true_node,
+    STEP, declination_of as body_declination_of, diff, ecliptic_declination, mean_apogee,
+    mean_apogee_latitude, mean_apogee_speed, mean_node, mean_node_speed, true_node,
 };
 use astrometry::precession::gcrs_to_true_equator;
 use astrometry::source::{Body, Source};

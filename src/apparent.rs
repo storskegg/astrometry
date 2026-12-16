@@ -142,10 +142,7 @@ impl Epoch {
     /// epoch was made from.
     pub fn apparent(&self, src: &dyn Source, body: Body) -> Result<Apparent, spk::Error> {
         let (p, distance) = self.direction(src, body)?;
-        let ecl = self
-            .to_ecliptic
-            .expect("made by `new`")
-            .apply(p);
+        let ecl = self.to_ecliptic.expect("made by `new`").apply(p);
         let longitude = ecl[1].atan2(ecl[0]).to_degrees().rem_euclid(360.0);
         let latitude = ecl[2].clamp(-1.0, 1.0).asin().to_degrees();
         Ok(Apparent {
@@ -239,7 +236,14 @@ mod tests {
             Body::Neptune,
             Body::Pluto,
         ];
-        let dates = [2378496.5, 2415020.123, 2451545.0, 2461370.75, 2488069.4, 2524593.5];
+        let dates = [
+            2378496.5,
+            2415020.123,
+            2451545.0,
+            2461370.75,
+            2488069.4,
+            2524593.5,
+        ];
         let bits = |a: &Apparent| {
             [
                 a.longitude.to_bits(),
