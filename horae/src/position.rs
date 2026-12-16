@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use astrometry::apparent::apparent;
+use astrometry::apparent::{Epoch, apparent};
 use astrometry::derived::{self, STEP, diff, true_node, true_node_speed};
 use astrometry::source::{self, Source};
 
@@ -131,8 +131,10 @@ pub(crate) fn body(p: Planet) -> source::Body {
 /// speeds, for searches that sample many moments.
 pub(crate) fn longitudes(src: &dyn Source, tt: f64) -> Result<[f64; 7], EphemerisError> {
     let mut lon = [0.0; 7];
+    // The date's work, once for the seven.
+    let epoch = Epoch::new(src, tt)?;
     for p in Planet::ALL {
-        lon[p.index()] = apparent(src, body(p), tt)?.longitude;
+        lon[p.index()] = epoch.apparent(src, body(p))?.longitude;
     }
     Ok(lon)
 }
