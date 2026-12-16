@@ -673,7 +673,7 @@ fn declinations_of(
     lat: f64,
     lon: f64,
     node: &dyn Fn(f64) -> Result<f64, Error>,
-    body: impl Fn(Body) -> Result<(f64, f64), Error>,
+    mut body: impl FnMut(Body) -> Result<(f64, f64), Error>,
 ) -> Result<Vec<Declination>, Error> {
     let bound = astrometry::houses::ramc_and_obliquity(tt, lon)
         .1
