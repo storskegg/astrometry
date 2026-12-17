@@ -1,5 +1,8 @@
 /target
 
+# The Swiss Ephemeris driver, built by hand (xtask builds it under target/swisseph).
+/xtask/swiss/target/
+
 # Large downloads kept between builds, outside target/ so that a clean doesn't remove them.
 /local/
 

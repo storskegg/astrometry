@@ -1,8 +1,7 @@
 """Swiss Ephemeris reference positions and events for fixed stars, for the astrometry crate's tests.
 
-Run by `cargo xtask fixtures stars` in the same throwaway virtual environment as
-swisseph_fixtures.py: the Swiss Ephemeris is AGPL-3.0, so its code never enters the
-repository; only these numbers do.
+Run by `cargo xtask fixtures stars` in a throwaway virtual environment under target/: the
+Swiss Ephemeris is AGPL-3.0, so its code never enters the repository; only these numbers do.
 
 The Swiss Ephemeris is given the crate's own catalogue (data/stars.tsv) through a fixed-star
 file written into its data directory, so the comparison tests the reduction and not the

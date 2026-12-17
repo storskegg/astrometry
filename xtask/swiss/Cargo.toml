@@ -1,0 +1,17 @@
+[package]
+name = "swiss-driver"
+description = "Runs the Swiss Ephemeris for `cargo xtask fixtures`; not part of the workspace"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace: it sits under `xtask`, a member of the root one, which `exclude` can't
+# leave out. So no workspace command builds it.
+[workspace]
+
+[dependencies]
+
+[build-dependencies]
+cc = "=1.14.0"

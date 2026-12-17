@@ -115,12 +115,16 @@ named by `ASTROMETRY_DE440` are skipped without it. No external ephemeris stays 
   downloads nothing.
 - `cargo xtask fixtures [PART...]` fetches the reference data again: JPL Horizons, the IERS,
   USNO, the IANA leap seconds, the theories, and the Swiss Ephemeris' numbers (which are
-  made in a throwaway environment under `target/swisseph`, deleted afterwards).
+  made under `target/swisseph`, deleted afterwards: a small Rust driver in `xtask/swiss`,
+  outside the workspace, is built against the Swiss Ephemeris' C source, downloaded at a
+  pinned commit and checked against its SHA-256). That needs a C compiler (Xcode's command
+  line tools on a Mac, `cc` elsewhere) and `curl`, `tar` and `shasum`.
 - `cargo xtask fixtures stars` makes `tests/data/swisseph/stars.tsv`: the Swiss Ephemeris'
-  Sirius, from this crate's own `data/stars.tsv` through a fixed-star file, in the same
-  throwaway environment: its apparent positions, its risings and settings at Luxor and
-  Heliopolis, and its heliacal risings (for later use; nothing tests them yet). Near 1300 BCE
-  it reads its own ephemeris files, which it downloads there too, and deletes.
+  Sirius, from this crate's own `data/stars.tsv` through a fixed-star file, in a throwaway
+  Python environment under `target/swisseph` (this part alone needs `python3`): its apparent
+  positions, its risings and settings at Luxor and Heliopolis, and its heliacal risings (for
+  later use; nothing tests them yet). Near 1300 BCE it reads its own ephemeris files, which
+  it downloads there too, and deletes.
 - `cargo xtask fixtures de440` downloads `de440.bsp` to `local/jpl/`, rebuilds the two
   built-in files from it, writes `reference.bin`, runs every test against the full file, and
   deletes the download, whatever happened. The files it rebuilds must be byte-identical to
