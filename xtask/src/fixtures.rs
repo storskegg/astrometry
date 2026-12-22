@@ -406,12 +406,20 @@ fn driver_command(
 /// hashes below stay true. Measured 2026-12-13: the files are the same at `master` then.
 const SWISS_COMMIT: &str = "e28c26536716e03c4530c93d08996e8d1fbb6a23";
 
-/// SHA-256 of each Swiss Ephemeris data file at `SWISS_COMMIT`, measured 2026-12-13 with
-/// `shasum -a 256` on a fresh download. A file not listed here is refused.
+/// The commit `sepl_18.se1` (the planets, 1800-2400) is taken from, an older one than
+/// `SWISS_COMMIT`. Upstream replaced that file on 2026-11-21 (commit bab4682, a recompressed
+/// ephemeris whose numbers differ in the last digits), after the committed reference fixtures
+/// were made on 2026-11-09 with the file as it was at this commit (blob 786702c, 484,061
+/// bytes). Pinned so regenerating the fixtures gives the same bytes. Pin set 2026-12-22.
+const SWISS_SEPL_COMMIT: &str = "cae9ecd4b201544d85e411aced17660932514d43";
+
+/// SHA-256 of each Swiss Ephemeris data file at `SWISS_COMMIT` (`sepl_18.se1`: at
+/// `SWISS_SEPL_COMMIT`), measured 2026-12-13 (`sepl_18.se1`: 2026-12-22) with `shasum -a 256`
+/// on a fresh download. A file not listed here is refused.
 const SWISS_SHA256: [(&str, &str); 5] = [
     (
         "sepl_18.se1",
-        "9f057b316b1890a7f9340d0bf92db96edbab4939dbcc54762b62f6a70a059eb0",
+        "ca1393ceab3a44fbc895887cf789c68819ae6a1cbc9b22225872dbe4ccd99a66",
     ),
     (
         "semo_18.se1",
@@ -444,7 +452,12 @@ fn swiss_file(
         .find(|(name, _)| *name == f)
         .map(|(_, hash)| *hash)
         .ok_or_else(|| format!("{f}: no SHA-256 is pinned for this Swiss Ephemeris file"))?;
-    let url = format!("https://raw.githubusercontent.com/aloistr/swisseph/{SWISS_COMMIT}/ephe/{f}");
+    let commit = if f == "sepl_18.se1" {
+        SWISS_SEPL_COMMIT
+    } else {
+        SWISS_COMMIT
+    };
+    let url = format!("https://raw.githubusercontent.com/aloistr/swisseph/{commit}/ephe/{f}");
     checked_download(&ephe.join(f), &url, expected, download)
 }
 
