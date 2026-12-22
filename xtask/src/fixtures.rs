@@ -44,6 +44,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::process::Command;
 
+use crate::check_usno::{C04_FILE, DELTAT_FILE, FINALS_FILE, KEPT_DIR, source_line};
 use crate::{Result, root};
 
 const HORIZONS: &str = "https://ssd.jpl.nasa.gov/api/horizons.api";
@@ -522,10 +523,18 @@ fn parse_horizons(text: &str) -> Result<(Vec<Vec<String>>, String, String)> {
 fn usno() -> Result {
     let c04 =
         fetch("https://datacenter.iers.org/data/latestVersion/EOP_20_C04_one_file_1962-now.txt")?;
+    let fetched = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .to_string();
+    keep(C04_FILE, &c04)?;
+    let c04_hash = sha256_text(&c04)?;
     let mut iers = String::from(
         "# IERS EOP 20 C04 UT1 - UTC, seconds, on the first of each month at 0h UTC. Fetched by\n\
-         # `cargo xtask fixtures`; don't edit.\n# jd_utc\tUT1-UTC\n",
+         # `cargo xtask fixtures`; don't edit.\n",
     );
+    iers.push_str(&source_line(C04_FILE, &c04_hash, &fetched));
+    iers.push_str("# jd_utc\tUT1-UTC\n");
     let mut last = 0.0;
     for line in c04.lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -542,10 +551,14 @@ fn usno() -> Result {
     write_file("data/iers-ut1-utc.tsv", &iers)?;
 
     let monthly = fetch("https://maia.usno.navy.mil/ser7/deltat.data")?;
+    keep(DELTAT_FILE, &monthly)?;
+    let monthly_hash = sha256_text(&monthly)?;
     let mut out = String::from(
         "# USNO's observed TT - UT1, seconds, monthly (deltat.data), after the IERS series ends.\n\
-         # Fetched by `cargo xtask fixtures`; don't edit.\n# jd_ut1\tTT-UT1\n",
+         # Fetched by `cargo xtask fixtures`; don't edit.\n",
     );
+    out.push_str(&source_line(DELTAT_FILE, &monthly_hash, &fetched));
+    out.push_str("# jd_ut1\tTT-UT1\n");
     for line in monthly.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         if let [y, m, d, dt] = f[..] {
@@ -565,11 +578,15 @@ fn usno() -> Result {
     // finals2000A.all, fixed columns: the MJD in 8–15, then UT1 − UTC's flag (I, rapid; P,
     // predicted) in 58 and its value in 59–68.
     let finals = fetch("https://maia.usno.navy.mil/ser7/finals2000A.all")?;
+    keep(FINALS_FILE, &finals)?;
+    let finals_hash = sha256_text(&finals)?;
     let mut out = String::from(
         "# The IERS's Bulletin A UT1 - UTC, seconds, daily at 0h UTC (finals2000A.all, from USNO),\n\
          # after USNO's series: rapid values (I), then predictions (P). Fetched by\n\
-         # `cargo xtask fixtures`; don't edit.\n# jd_utc\tUT1-UTC\tflag\n",
+         # `cargo xtask fixtures`; don't edit.\n",
     );
+    out.push_str(&source_line(FINALS_FILE, &finals_hash, &fetched));
+    out.push_str("# jd_utc\tUT1-UTC\tflag\n");
     let mut predicted = 0;
     for line in finals.lines() {
         let (Some(mjd), Some(flag), Some(dut)) =
@@ -753,7 +770,7 @@ const STATIC_SHA256: [(&str, &str); 15] = [
 ];
 
 /// SHA-256 of `text`'s bytes, by piping them to `shasum -a 256 -` (no file).
-fn sha256_text(text: &str) -> Result<String> {
+pub(crate) fn sha256_text(text: &str) -> Result<String> {
     use std::io::Write as _;
     use std::process::Stdio;
     let mut child = Command::new("shasum")
@@ -1061,6 +1078,11 @@ fn rise_set() -> Result {
         }
     }
     write_file("tests/data/horizons/rise-set.tsv", &eop.stamp(&out)?)
+}
+
+/// Keeps a downloaded source under `local/usno/` (ignored by git), for `cargo xtask check-usno`.
+fn keep(name: &str, text: &str) -> Result {
+    write_file(&format!("{KEPT_DIR}/{name}"), text)
 }
 
 fn write_file(rel: &str, text: &str) -> Result {
