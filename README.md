@@ -115,12 +115,22 @@ named by `ASTROMETRY_DE440` are skipped without it. No external ephemeris stays 
   downloads nothing.
 - `cargo xtask fixtures [PART...]` fetches the reference data again: JPL Horizons, the IERS,
   USNO, the IANA leap seconds, the theories, and the Swiss Ephemeris' numbers (which are
-  made in a throwaway environment under `target/swisseph`, deleted afterwards).
+  made under `target/swisseph`, deleted afterwards: a small Rust driver in `xtask/swiss`,
+  outside the workspace, is built against the Swiss Ephemeris' C source, downloaded at a
+  pinned commit and checked against its SHA-256). That needs a C compiler (Xcode's command
+  line tools on a Mac, `cc` elsewhere) and `curl`, `tar` and `shasum`.
 - `cargo xtask fixtures stars` makes `tests/data/swisseph/stars.tsv`: the Swiss Ephemeris'
-  Sirius, from this crate's own `data/stars.tsv` through a fixed-star file, in the same
-  throwaway environment: its apparent positions, its risings and settings at Luxor and
-  Heliopolis, and its heliacal risings (for later use; nothing tests them yet). Near 1300 BCE
-  it reads its own ephemeris files, which it downloads there too, and deletes.
+  Sirius, from this crate's own `data/stars.tsv` through a fixed-star file, by the same
+  driver: its apparent positions, its risings and settings at Luxor and Heliopolis, and its
+  heliacal risings (for later use; nothing tests them yet). Near 1300 BCE it reads its own
+  ephemeris files, which it downloads there too, and deletes.
+
+  The files in `tests/data/swisseph/` were regenerated on 2026-12-22 with the Rust driver.
+  `houses.tsv` came out identical to the earlier one. In `declinations.tsv` 7 rows and in
+  `positions.tsv` 17 rows differ, in speeds only, by at most 1e-10 and 5e-10 degrees/day; the
+  cause of these 24 rows is unexplained (compiler flags are ruled out). In `stars.tsv` 16 rows
+  differ, all near 1300 BCE, by at most 2e-10 degrees and 1e-9 day; the likely cause, not
+  proven, is that upstream replaced `seplm18.se1` on 2026-11-21.
 - `cargo xtask fixtures usno` keeps the three files it downloads (the IERS's EOP 20 C04, USNO's
   `deltat.data` and `finals2000A.all`) in `local/usno/`, and records each one's SHA-256 and the
   UTC date of the fetch in the header of the data file made from it. `cargo xtask check-usno

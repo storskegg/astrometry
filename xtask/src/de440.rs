@@ -112,9 +112,10 @@ fn delete(path: &Path) {
     }
 }
 
-/// The SHA-256 of a file, by `shasum -a 256`.
+/// The SHA-256 of a file, by `/usr/bin/shasum -a 256` (by its full path, not whatever `shasum`
+/// the `PATH` finds first).
 pub(crate) fn sha256(path: &Path) -> std::result::Result<String, String> {
-    let out = Command::new("shasum")
+    let out = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
         .arg(path)
         .output()

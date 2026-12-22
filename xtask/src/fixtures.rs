@@ -27,9 +27,10 @@
 //! - `tests/data/horizons/positions.tsv`: Horizons' apparent positions of
 //!   the Sun, Moon and planets at fixed TT instants across 1800–2200.
 //! - `tests/data/swisseph/positions.tsv`: the Swiss Ephemeris' positions at
-//!   the same instants, in its JPL (DE440) and own modes, and its ΔT. Made in a throwaway
-//!   Python environment under `target/`: the Swiss Ephemeris is AGPL-3.0, so only its numbers
-//!   come here, never its code.
+//!   the same instants, in its JPL (DE440) and own modes, and its ΔT. Made by a driver built
+//!   in `target/` from the Swiss Ephemeris' C source (this and the other files in
+//!   `tests/data/swisseph/`): the Swiss Ephemeris is AGPL-3.0, so only its numbers come here,
+//!   never its code.
 //! - `tests/data/swisseph/houses.tsv`: its house cusps (Placidus, Koch, Equal, Whole Sign)
 //!   on a grid of sidereal time, latitude and obliquity, its Fagan-Bradley and Lahiri
 //!   ayanamsas, and a few sidereal Sun and Moon longitudes.
@@ -116,11 +117,12 @@ fn jd(y: i32, m: i32, d: i32) -> f64 {
         - 1524.5
 }
 
-/// The Swiss Ephemeris fixtures, by `fixtures/swisseph_fixtures.py` in a virtual environment
-/// under `target/`, with DE440 and the Swiss Ephemeris' own files downloaded there too.
+/// The Swiss Ephemeris fixtures, by the driver in `xtask/swiss` (built against the Swiss
+/// Ephemeris' C source under `target/`), with DE440 and the Swiss Ephemeris' own files
+/// downloaded there too.
 fn swisseph() -> Result {
     swiss_run(
-        "swisseph_fixtures.py",
+        "positions",
         "tests/data/swisseph/positions.tsv",
         &instants(),
         &[],
@@ -128,10 +130,10 @@ fn swisseph() -> Result {
     )
 }
 
-/// The Swiss Ephemeris' house cusps and ayanamsas, by `fixtures/swisseph_houses.py`.
+/// The Swiss Ephemeris' house cusps and ayanamsas, by the same driver.
 fn houses() -> Result {
     swiss_run(
-        "swisseph_houses.py",
+        "houses",
         "tests/data/swisseph/houses.tsv",
         &instants(),
         &[],
@@ -139,10 +141,10 @@ fn houses() -> Result {
     )
 }
 
-/// The Swiss Ephemeris' declinations, by `fixtures/swisseph_declinations.py`.
+/// The Swiss Ephemeris' declinations, by the same driver.
 fn declinations() -> Result {
     swiss_run(
-        "swisseph_declinations.py",
+        "declinations",
         "tests/data/swisseph/declinations.tsv",
         &instants(),
         &[],
@@ -151,11 +153,11 @@ fn declinations() -> Result {
 }
 
 /// The Swiss Ephemeris' fixed star Sirius, from the crate's own `data/stars.tsv` through a
-/// fixed-star file of its own, by `fixtures/swisseph_stars.py`. Its own files for 1300 BCE
-/// (DE440 starts in 1550) come with it.
+/// fixed-star file of its own, by the same driver. Its
+/// own files for 1300 BCE (DE440 starts in 1550) come with it.
 fn stars() -> Result {
     swiss_run(
-        "swisseph_stars.py",
+        "stars",
         "tests/data/swisseph/stars.tsv",
         &star_instants(),
         &["seplm18.se1", "semom18.se1"],
@@ -184,21 +186,20 @@ fn star_instants() -> Vec<f64> {
     out
 }
 
-/// Runs a Swiss Ephemeris script from `fixtures/` in the virtual environment, writing `out`.
-/// It gets the TT Julian dates `instants`, in a file, and the repository files `args` (paths
-/// from the root) after the output file; `files` are further Swiss Ephemeris data files to
-/// download. Everything it downloaded or built under `target/swisseph` is deleted afterwards,
-/// whatever happened.
-fn swiss_run(script: &str, out: &str, instants: &[f64], files: &[&str], args: &[&str]) -> Result {
+/// Runs a mode of the Rust driver in `xtask/swiss`, writing `out`. It gets the TT Julian dates
+/// `instants`, in a file, and the repository files `args` (paths from the root) after the
+/// output file; `files` are further Swiss Ephemeris data files to download. Everything it
+/// downloaded or built under `target/swisseph` is deleted afterwards, whatever happened.
+fn swiss_run(mode: &str, out: &str, instants: &[f64], files: &[&str], args: &[&str]) -> Result {
     let work = root().join("target/swisseph");
-    let result = swiss_work(&work, script, out, instants, files, args);
+    let result = swiss_work(&work, mode, out, instants, files, args);
     let _ = fs::remove_dir_all(&work);
     result
 }
 
 fn swiss_work(
     work: &std::path::Path,
-    script: &str,
+    mode: &str,
     out: &str,
     instants: &[f64],
     files: &[&str],
@@ -250,48 +251,131 @@ fn swiss_work(
     {
         swiss_file(&ephe, f, &download)?;
     }
-    let venv = work.join("venv");
-    let python = venv.join("bin/python");
-    if !python.exists() {
-        run_command(Command::new("python3").args(["-m", "venv"]).arg(&venv))?;
-        run_command(Command::new(&python).args([
-            "-m",
-            "pip",
-            "install",
-            "-q",
-            "pyswisseph==2.10.3.2",
-        ]))?;
-    }
     let instants_file = work.join("instants.txt");
     let list: Vec<String> = instants.iter().map(|jd| format!("{jd:.9}")).collect();
     fs::write(&instants_file, list.join("\n") + "\n").map_err(|e| e.to_string())?;
     let out = root().join(out);
     fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
-    let script = root().join("xtask/src/fixtures").join(script);
-    run_command(
-        Command::new(&python)
-            .args(["-I", "-B"])
-            .arg(script)
-            .arg(&jpl)
-            .arg(&ephe)
-            .arg(&instants_file)
-            .arg(&out)
-            .args(args.iter().map(|a| root().join(a))),
-    )?;
+    let src = swiss_source(work, &download)?;
+    let extra: Vec<std::path::PathBuf> = args.iter().map(|a| root().join(a)).collect();
+    let mut paths: Vec<&std::path::Path> = vec![&jpl, &ephe, &instants_file, &out];
+    paths.extend(extra.iter().map(std::path::PathBuf::as_path));
+    run_command(&mut driver_command(mode, work, &src, &paths))?;
     println!("wrote {}", out.strip_prefix(root()).unwrap().display());
     Ok(())
 }
 
-/// The commit of aloistr/swisseph the data files come from. A commit, not `master`, so the
-/// hashes below stay true. Measured 2026-12-13: the files are the same at `master` then.
+/// The commit of aloistr/swisseph whose C source the driver is built from: the tag `v2.10.03`
+/// (library version 2.10.03, `SE_VERSION` in `sweph.h`). It is the source pyswisseph 2.10.3.2
+/// (the Python package the fixtures used before) bundles: that release's `libswe` submodule is
+/// commit 696bda43 of astrorigin/swisseph, a fork, and every C file of the library (all of
+/// `sweph.c`, `swephlib.c`, `swemmoon.c`, `swejpl.c`, `swehouse.c`, ... and their headers) has
+/// the same git blob here; only the Windows DLL header differs. Checked 2026-12-15 by comparing
+/// the two commits' trees through the GitHub API.
+const SWISS_SRC_COMMIT: &str = "175e1fcb3108bcd5c0d146c803f51dcf23508012";
+
+/// SHA-256 of `https://codeload.github.com/aloistr/swisseph/tar.gz/<SWISS_SRC_COMMIT>`
+/// (8,288,483 bytes). Measured 2026-12-15 with `/usr/bin/shasum -a 256` on the first download,
+/// made with the same curl options as every other download here and not unpacked until the hash
+/// was recorded. GitHub generates the archive from the commit, so if it ever serves other bytes
+/// the check fails; then compare the unpacked files with the commit's blobs before re-pinning.
+const SWISS_SRC_SHA256: &str = "3fc81e72be98d4de80e9bf56fa6c6d1368327ee23f99db7415341f3b60e5f466";
+
+/// The directory the archive unpacks to.
+fn swiss_src_top() -> String {
+    format!("swisseph-{SWISS_SRC_COMMIT}")
+}
+
+/// Downloads the pinned Swiss Ephemeris source archive into `work`, checks its SHA-256 before
+/// anything is unpacked (a file that doesn't match is deleted and is an error) and unpacks it
+/// under `work/src` only. Returns the source directory.
+fn swiss_source(
+    work: &std::path::Path,
+    download: &dyn Fn(&str, &std::path::Path) -> Result,
+) -> Result<std::path::PathBuf> {
+    let archive = work.join("swisseph-src.tar.gz");
+    let url = format!("https://codeload.github.com/aloistr/swisseph/tar.gz/{SWISS_SRC_COMMIT}");
+    checked_download(&archive, &url, SWISS_SRC_SHA256, download)?;
+    let list = Command::new("/usr/bin/tar")
+        .arg("-tzf")
+        .arg(&archive)
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
+    if !list.status.success() {
+        return Err(format!("tar -t {}: {}", archive.display(), list.status));
+    }
+    let top = swiss_src_top();
+    check_archive_entries(&String::from_utf8_lossy(&list.stdout), &top)?;
+    let dest = work.join("src");
+    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    run_command(
+        Command::new("/usr/bin/tar")
+            .args(["-xzf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&dest)
+            .arg("--no-same-owner"),
+    )?;
+    Ok(dest.join(top))
+}
+
+/// Refuses an archive listing (one entry per line) with an entry that is absolute, has a `..`
+/// or lies outside the top directory `top`.
+fn check_archive_entries(listing: &str, top: &str) -> Result {
+    use std::path::Component;
+    for entry in listing.lines().filter(|l| !l.is_empty()) {
+        let mut parts = std::path::Path::new(entry).components();
+        if parts.next() != Some(Component::Normal(top.as_ref()))
+            || !parts.all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err(format!(
+                "the Swiss Ephemeris archive has an entry {entry:?} outside {top}/ or with .. in it"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `cargo run` of the driver in `xtask/swiss` for `mode`, with `args` after it (the JPL file,
+/// the data directory, the instants file, the output file, then any repository files). It
+/// builds in `work/build` against the source in `src`, and nowhere else.
+fn driver_command(
+    mode: &str,
+    work: &std::path::Path,
+    src: &std::path::Path,
+    args: &[&std::path::Path],
+) -> Command {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = Command::new(cargo);
+    cmd.args(["run", "--release", "--locked", "--manifest-path"])
+        .arg(root().join("xtask/swiss/Cargo.toml"))
+        .arg("--")
+        .arg(mode)
+        .args(args)
+        .env("CARGO_TARGET_DIR", work.join("build"))
+        .env("SWISS_SRC", src);
+    cmd
+}
+
+/// The commit of aloistr/swisseph the data files come from, `sepl_18.se1` excepted (below). A
+/// commit, not `master`, so the hashes below stay true. Measured 2026-12-13: the files are the
+/// same at `master` then.
 const SWISS_COMMIT: &str = "e28c26536716e03c4530c93d08996e8d1fbb6a23";
 
-/// SHA-256 of each Swiss Ephemeris data file at `SWISS_COMMIT`, measured 2026-12-13 with
-/// `shasum -a 256` on a fresh download. A file not listed here is refused.
+/// The commit `sepl_18.se1` (the planets, 1800-2400) is taken from, an older one than
+/// `SWISS_COMMIT`. Upstream replaced that file on 2026-11-21 (commit bab4682, a recompressed
+/// ephemeris whose numbers differ in the last digits). The first reference fixtures were made
+/// on 2026-11-09 with the file as it was at this commit (blob 786702c, 484,061 bytes), and
+/// those of 2026-12-22 with it too. Pin set 2026-12-22.
+const SWISS_SEPL_COMMIT: &str = "cae9ecd4b201544d85e411aced17660932514d43";
+
+/// SHA-256 of each Swiss Ephemeris data file at `SWISS_COMMIT` (`sepl_18.se1`: at
+/// `SWISS_SEPL_COMMIT`), measured 2026-12-13 (`sepl_18.se1`: 2026-12-22) with `shasum -a 256`
+/// on a fresh download. A file not listed here is refused.
 const SWISS_SHA256: [(&str, &str); 5] = [
     (
         "sepl_18.se1",
-        "9f057b316b1890a7f9340d0bf92db96edbab4939dbcc54762b62f6a70a059eb0",
+        "ca1393ceab3a44fbc895887cf789c68819ae6a1cbc9b22225872dbe4ccd99a66",
     ),
     (
         "semo_18.se1",
@@ -324,7 +408,12 @@ fn swiss_file(
         .find(|(name, _)| *name == f)
         .map(|(_, hash)| *hash)
         .ok_or_else(|| format!("{f}: no SHA-256 is pinned for this Swiss Ephemeris file"))?;
-    let url = format!("https://raw.githubusercontent.com/aloistr/swisseph/{SWISS_COMMIT}/ephe/{f}");
+    let commit = if f == "sepl_18.se1" {
+        SWISS_SEPL_COMMIT
+    } else {
+        SWISS_COMMIT
+    };
+    let url = format!("https://raw.githubusercontent.com/aloistr/swisseph/{commit}/ephe/{f}");
     checked_download(&ephe.join(f), &url, expected, download)
 }
 
@@ -773,7 +862,7 @@ const STATIC_SHA256: [(&str, &str); 15] = [
 pub(crate) fn sha256_text(text: &str) -> Result<String> {
     use std::io::Write as _;
     use std::process::Stdio;
-    let mut child = Command::new("shasum")
+    let mut child = Command::new("/usr/bin/shasum")
         .args(["-a", "256", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1180,7 +1269,7 @@ mod tests {
         };
         let err = swiss_file(&dir, "sepl_18.se1", &skip).unwrap_err();
         assert!(err.contains("sepl_18.se1"), "{err}");
-        assert!(err.contains("expected SHA-256 9f057b31"), "{err}");
+        assert!(err.contains("expected SHA-256 ca1393ce"), "{err}");
         assert!(err.contains("got "), "{err}");
         assert!(!dir.join("sepl_18.se1").exists());
         let _ = fs::remove_dir_all(&dir);
@@ -1203,6 +1292,88 @@ mod tests {
         );
         assert!(!dir.join("seas_18.se1").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Unix only: xtask's fixture work runs on Unix dev machines, and the hash goes through shasum.
+    #[cfg(unix)]
+    #[test]
+    fn a_swiss_source_archive_with_wrong_bytes_is_refused_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("xtask-swiss-src-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let wrong = |url: &str, to: &std::path::Path| -> Result {
+            assert!(url.contains(SWISS_SRC_COMMIT), "{url}");
+            assert!(
+                url.starts_with("https://codeload.github.com/aloistr/swisseph/"),
+                "{url}"
+            );
+            fs::write(to, b"wrong").map_err(|e| e.to_string())
+        };
+        let err = swiss_source(&dir, &wrong).unwrap_err();
+        assert!(
+            err.contains("swisseph-src.tar.gz") && err.contains("expected SHA-256 3fc81e72"),
+            "{err}"
+        );
+        assert!(!dir.join("swisseph-src.tar.gz").exists());
+        // Nothing was unpacked.
+        assert!(!dir.join("src").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_archive_entry_with_dot_dot_is_refused() {
+        let top = swiss_src_top();
+        let ok = format!("{top}/\n{top}/sweph.c\n{top}/doc/a.md\n");
+        assert!(check_archive_entries(&ok, &top).is_ok());
+        for bad in [
+            format!("{top}/../evil"),
+            format!("{top}/a/../../evil"),
+            "../evil".to_string(),
+            "/etc/passwd".to_string(),
+            "other/sweph.c".to_string(),
+        ] {
+            let err = check_archive_entries(&format!("{ok}{bad}\n"), &top).unwrap_err();
+            assert!(err.contains(&bad), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_driver_is_run_by_cargo_in_its_own_target_dir() {
+        let work = std::path::Path::new("/w/target/swisseph");
+        let src = work.join("src/swisseph-x");
+        let paths =
+            ["/w/jpl", "/w/ephe", "/w/instants.txt", "/w/out.tsv"].map(std::path::Path::new);
+        let cmd = driver_command("houses", work, &src, &paths);
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let manifest = root()
+            .join("xtask/swiss/Cargo.toml")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                &manifest,
+                "--",
+                "houses",
+                "/w/jpl",
+                "/w/ephe",
+                "/w/instants.txt",
+                "/w/out.tsv",
+            ]
+        );
+        let env = |k: &str| {
+            cmd.get_envs()
+                .find(|(name, _)| *name == k)
+                .and_then(|(_, v)| v.map(std::path::PathBuf::from))
+        };
+        assert_eq!(env("CARGO_TARGET_DIR"), Some(work.join("build")));
+        assert_eq!(env("SWISS_SRC"), Some(src));
     }
 
     // Unix only: the hash goes through shasum.
