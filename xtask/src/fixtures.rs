@@ -1268,7 +1268,7 @@ mod tests {
         };
         let err = swiss_file(&dir, "sepl_18.se1", &skip).unwrap_err();
         assert!(err.contains("sepl_18.se1"), "{err}");
-        assert!(err.contains("expected SHA-256 9f057b31"), "{err}");
+        assert!(err.contains("expected SHA-256 ca1393ce"), "{err}");
         assert!(err.contains("got "), "{err}");
         assert!(!dir.join("sepl_18.se1").exists());
         let _ = fs::remove_dir_all(&dir);
