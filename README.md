@@ -54,8 +54,8 @@ println!("{:.5}° {:.5}°", sun.longitude, sun.latitude);
 dependency:
 
 ```toml
-astrometry = { git = "https://github.com/storskegg/astrometry", tag = "v2026.50.1" }
-horae = { git = "https://github.com/storskegg/astrometry", tag = "v2026.50.1" }
+astrometry = { git = "https://github.com/storskegg/astrometry", tag = "v2026.52.1" }
+horae = { git = "https://github.com/storskegg/astrometry", tag = "v2026.52.1" }
 ```
 
 The two are versioned together and tagged once: take both at the same tag, or Cargo sees two
@@ -125,6 +125,16 @@ named by `ASTROMETRY_DE440` are skipped without it. No external ephemeris stays 
   positions, its risings and settings at Luxor and Heliopolis, and its heliacal risings (for
   later use; nothing tests them yet). Near 1300 BCE it reads its own ephemeris files, which
   it downloads there too, and deletes.
+- `cargo xtask fixtures usno` keeps the three files it downloads (the IERS's EOP 20 C04, USNO's
+  `deltat.data` and `finals2000A.all`) in `local/usno/`, and records each one's SHA-256 and the
+  UTC date of the fetch in the header of the data file made from it. `cargo xtask check-usno
+  [DIR]` reads those kept files again with parsing of its own (`DIR` defaults to `local/usno/`)
+  and compares every row of `data/iers-ut1-utc.tsv`, `data/usno-tt-ut1.tsv` and
+  `data/iers-bulletin-a.tsv` with its source: the dates, the values as decimal strings, the
+  I and P flags, and that no row is missing or extra. It also checks the header's SHA-256
+  against the kept file (a header without one is warned about and skipped), and for
+  `finals2000A.all` that each row's YYMMDD date agrees with its MJD. It prints a line per file,
+  and exits non-zero with the differences if there are any. It downloads nothing.
 - `cargo xtask fixtures de440` downloads `de440.bsp` to `local/jpl/`, rebuilds the two
   built-in files from it, writes `reference.bin`, runs every test against the full file, and
   deletes the download, whatever happened. The files it rebuilds must be byte-identical to

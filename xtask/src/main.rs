@@ -1,6 +1,7 @@
 //! `cargo xtask`: the repository's tasks.
 
 mod check;
+mod check_usno;
 mod de440;
 mod fixtures;
 mod reference;
@@ -29,6 +30,10 @@ tasks:
                  the iOS builds. Builds go through this task: it runs `cargo clean` before and
                  after, so every build starts from nothing. It downloads nothing: the tests
                  use the reference fixture, and the ones that need the full de440.bsp skip
+  check-usno [DIR]
+                 check data/iers-ut1-utc.tsv, usno-tt-ut1.tsv and iers-bulletin-a.tsv against
+                 the sources `fixtures usno` kept in DIR (default local/usno/): every row,
+                 value and I/P flag, and the SHA-256 in each header. It downloads nothing
   version [DATE] [--write]
                  print the next calendar version YYYY.WW.PATCH for DATE (YYYY-MM-DD, default
                  today in UTC); --write sets it in the manifests, README and Cargo.lock.
@@ -45,6 +50,7 @@ fn main() -> ExitCode {
         ["de440"] => de440::run(),
         ["outer"] => de440::outer(),
         ["check", rest @ ..] => check::run(rest),
+        ["check-usno", rest @ ..] => check_usno::run(rest),
         ["version", rest @ ..] => version::run(rest),
         ["help" | "--help" | "-h"] => {
             print!("{USAGE}");
