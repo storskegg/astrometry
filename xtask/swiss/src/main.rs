@@ -1,14 +1,17 @@
 //! Swiss Ephemeris reference numbers for the astrometry crate's tests: the positions, the house
-//! cusps and ayanamsas, and the declinations.
+//! cusps and ayanamsas, the declinations, and the fixed star Sirius.
 //!
 //! Run by `cargo xtask fixtures`, which builds this against the Swiss Ephemeris' C source
 //! (pinned and hash-checked, unpacked under `target/swisseph`; see `build.rs`) and deletes
 //! everything afterwards. The Swiss Ephemeris is AGPL-3.0, so its code never enters the
 //! repository; only these numbers do.
 //!
-//! `swiss-driver MODE JPL EPHE INSTANTS OUT`: `MODE` is `positions`, `houses` or
-//! `declinations`; `JPL` the JPL DE440 file, `EPHE` the Swiss Ephemeris data directory, `INSTANTS`
-//! the instants file (one TT Julian date per line) and `OUT` the output file.
+//! `swiss-driver MODE JPL EPHE INSTANTS OUT [CATALOGUE]`: `MODE` is `positions`, `houses`,
+//! `declinations` or `stars`; `JPL` the JPL DE440 file, `EPHE` the Swiss Ephemeris data
+//! directory, `INSTANTS` the instants file (one TT Julian date per line), `OUT` the output file
+//! and `CATALOGUE` (`stars` only) `data/stars.tsv`.
+
+mod catalogue;
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt::Write as _;
@@ -33,6 +36,36 @@ unsafe extern "C" {
     ) -> c_int;
     fn swe_set_sid_mode(sid_mode: i32, t0: f64, ayan_t0: f64);
     fn swe_get_ayanamsa_ex(tjd_et: f64, iflag: i32, daya: *mut f64, serr: *mut c_char) -> i32;
+    fn swe_fixstar2(
+        star: *mut c_char,
+        tjd: f64,
+        iflag: i32,
+        xx: *mut f64,
+        serr: *mut c_char,
+    ) -> i32;
+    fn swe_rise_trans(
+        tjd_ut: f64,
+        ipl: i32,
+        starname: *mut c_char,
+        epheflag: i32,
+        rsmi: i32,
+        geopos: *mut f64,
+        atpress: f64,
+        attemp: f64,
+        tret: *mut f64,
+        serr: *mut c_char,
+    ) -> i32;
+    fn swe_heliacal_ut(
+        tjdstart_ut: f64,
+        geopos: *mut f64,
+        datm: *mut f64,
+        dobs: *mut f64,
+        object_name: *mut c_char,
+        type_event: i32,
+        iflag: i32,
+        dret: *mut f64,
+        serr: *mut c_char,
+    ) -> i32;
 }
 
 // From swephexp.h.
@@ -58,6 +91,25 @@ const FLG_SIDEREAL: i32 = 64 * 1024;
 const SIDM_FAGAN_BRADLEY: i32 = 0;
 const SIDM_LAHIRI: i32 = 1;
 const GREG_CAL: c_int = 1;
+const JUL_CAL: c_int = 0;
+const FLG_J2000: i32 = 32;
+const FLG_ICRS: i32 = 128 * 1024;
+const CALC_RISE: i32 = 1;
+const CALC_SET: i32 = 2;
+const BIT_DISC_CENTER: i32 = 256;
+const BIT_NO_REFRACTION: i32 = 512;
+const HELIACAL_RISING: i32 = 1;
+const HELFLAG_VISLIM_NOMOON: i32 = 1 << 13;
+
+/// Twice `SE_MAX_STNAME` (256) and the NUL: what the library may write back into a star's name,
+/// which it expands to name and nomenclature name.
+const STAR_BUF: usize = 2 * 256 + 1;
+
+/// The sites of the rising, setting and heliacal rows: name, longitude, latitude, height (m).
+const SITES: [(&str, f64, f64, f64); 2] = [
+    ("Luxor", 32.6391, 25.6995, 76.0),
+    ("Heliopolis", 31.3075, 30.1293, 25.0),
+];
 
 const BODIES: [(&str, c_int); 13] = [
     ("Sun", SUN),
@@ -99,9 +151,9 @@ fn calc(jd: f64, body: c_int, flags: i32) -> Result<([f64; 6], i32)> {
     Ok((xx, ret))
 }
 
-fn julday(year: i32, month: i32, day: i32, hour: f64) -> f64 {
+fn julday(year: i32, month: i32, day: i32, hour: f64, calendar: c_int) -> f64 {
     // SAFETY: plain numbers in and out.
-    unsafe { swe_julday(year, month, day, hour, GREG_CAL) }
+    unsafe { swe_julday(year, month, day, hour, calendar) }
 }
 
 /// `swe_get_ayanamsa_ex`: the ayanamsa, in degrees.
@@ -183,7 +235,7 @@ fn positions(jds: &[f64]) -> Result<String> {
     out.push_str("# Swiss Ephemeris ΔT (TT - UT), seconds, on the first of each month at 0h UT\n");
     for year in 1800..=2200 {
         for month in 1..=12 {
-            let jd = julday(year, month, 1, 0.0);
+            let jd = julday(year, month, 1, 0.0, GREG_CAL);
             // SAFETY: plain numbers in and out.
             let dt = unsafe { swe_deltat(jd) } * 86400.0;
             writeln!(out, "deltat\t{year}\t{month}\t{dt:.6}").unwrap();
@@ -372,17 +424,194 @@ fn declinations(jds: &[f64]) -> Result<String> {
     Ok(out)
 }
 
-fn run(args: &[String]) -> Result {
-    let [mode, jpl, ephe, instants, out] = args else {
-        return Err(
-            "usage: swiss-driver positions|houses|declinations JPL EPHE INSTANTS OUT".into(),
-        );
+/// A fresh, writable, NUL-terminated copy of a star's name. The library writes into it, so each
+/// call gets its own.
+fn star_buffer(star: &str) -> Result<[c_char; STAR_BUF]> {
+    let name = c_path(star)?;
+    let bytes = name.as_bytes();
+    if bytes.len() >= 256 {
+        return Err(format!("{star:?}: star name too long"));
+    }
+    let mut buf = [0; STAR_BUF];
+    for (to, &from) in buf.iter_mut().zip(bytes) {
+        *to = from as c_char;
+    }
+    Ok(buf)
+}
+
+/// `swe_fixstar2`: the six values and the returned flags.
+fn fixstar2(star: &str, jd: f64, flags: i32) -> Result<([f64; 6], i32)> {
+    let mut name = star_buffer(star)?;
+    let mut xx = [0.0; 6];
+    let mut serr: [c_char; 256] = [0; 256];
+    // SAFETY: `name` has room for the expanded name, `xx` for the six doubles and `serr` is
+    // the 256 bytes the function may write.
+    let ret = unsafe {
+        swe_fixstar2(
+            name.as_mut_ptr(),
+            jd,
+            flags,
+            xx.as_mut_ptr(),
+            serr.as_mut_ptr(),
+        )
     };
-    let make: fn(&[f64]) -> Result<String> = match mode.as_str() {
-        "positions" => positions,
-        "houses" => houses,
-        "declinations" => declinations,
-        other => return Err(format!("no mode {other:?}")),
+    if ret < 0 {
+        return Err(format!("fixstar2 {star} at {jd}: {}", serr_text(&serr)));
+    }
+    Ok((xx, ret))
+}
+
+/// `swe_rise_trans` for a star, without refraction: the Julian date (UT) of the event.
+fn rise_trans(start: f64, star: &str, rsmi: i32, mut geopos: [f64; 3]) -> Result<f64> {
+    let mut name = star_buffer(star)?;
+    let mut tret = [0.0; 10];
+    let mut serr: [c_char; 256] = [0; 256];
+    // SAFETY: `name` and `serr` are as for `swe_fixstar2`; `geopos` holds the three doubles
+    // read and `tret` the ten that may be written. With a star name the body number is unused.
+    let ret = unsafe {
+        swe_rise_trans(
+            start,
+            SUN,
+            name.as_mut_ptr(),
+            FLG_JPLEPH,
+            rsmi,
+            geopos.as_mut_ptr(),
+            0.0,
+            0.0,
+            tret.as_mut_ptr(),
+            serr.as_mut_ptr(),
+        )
+    };
+    if ret != 0 {
+        return Err(format!("result {ret}: {}", serr_text(&serr)));
+    }
+    Ok(tret[0])
+}
+
+/// `swe_heliacal_ut`, the heliacal rising after `start`: its start of visibility, optimum and
+/// end. The library fills in defaults in the arrays it is given, so they are copies.
+fn heliacal_rising(start: f64, star: &str, mut geopos: [f64; 3], flags: i32) -> Result<[f64; 3]> {
+    let mut name = star_buffer(star)?;
+    let mut atmosphere = catalogue::ATMOSPHERE;
+    let mut observer = catalogue::OBSERVER;
+    let mut dret = [0.0; 50];
+    let mut serr: [c_char; 256] = [0; 256];
+    // SAFETY: `geopos`, `atmosphere` and `observer` have the 3, 4 and 6 doubles the function
+    // uses, `dret` the 50 it may write, and `name` and `serr` are as for `swe_fixstar2`.
+    let ret = unsafe {
+        swe_heliacal_ut(
+            start,
+            geopos.as_mut_ptr(),
+            atmosphere.as_mut_ptr(),
+            observer.as_mut_ptr(),
+            name.as_mut_ptr(),
+            HELIACAL_RISING,
+            flags,
+            dret.as_mut_ptr(),
+            serr.as_mut_ptr(),
+        )
+    };
+    if ret < 0 {
+        return Err(format!(
+            "heliacal_ut {star} at {start}: {}",
+            serr_text(&serr)
+        ));
+    }
+    Ok([dret[0], dret[1], dret[2]])
+}
+
+/// The ephemeris used at `jd`: before this date the Swiss Ephemeris' own files (DE440 starts
+/// in 1550).
+fn mode_of(jd: f64) -> (&'static str, i32) {
+    if jd < 2000000.0 {
+        ("swiss", FLG_SWIEPH)
+    } else {
+        ("jpl", FLG_JPLEPH)
+    }
+}
+
+/// Sirius from the crate's own catalogue (the file at `path`), given to the library as a
+/// fixed-star file in its data directory `ephe`.
+fn stars(jds: &[f64], ephe: &str, path: &str) -> Result<String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let (file, star) = catalogue::sefstars(&text)?;
+    let sefstars = Path::new(ephe).join("sefstars.txt");
+    std::fs::write(&sefstars, file).map_err(|e| format!("{}: {e}", sefstars.display()))?;
+    let mut out = catalogue::header(&version(), &star);
+
+    for &jd in jds {
+        let (mode, flag) = mode_of(jd);
+        let (eq, ret) = fixstar2(&star, jd, flag | FLG_EQUATORIAL)?;
+        let (ec, ret2) = fixstar2(&star, jd, flag)?;
+        if (ret & flag) != flag || (ret2 & flag) != flag {
+            return Err(format!(
+                "{star} at {jd}: fell back from {mode} (flags {ret:#x} {ret2:#x})"
+            ));
+        }
+        writeln!(
+            out,
+            "apparent\t{mode}\t{jd:.9}\t{:.10}\t{:.10}\t{:.10}\t{:.10}",
+            eq[0], eq[1], ec[0], ec[1]
+        )
+        .unwrap();
+    }
+    for &jd in jds {
+        let (mode, flag) = mode_of(jd);
+        let (xx, ret) = fixstar2(&star, jd, flag | FLG_EQUATORIAL | FLG_J2000 | FLG_ICRS)?;
+        if (ret & flag) != flag {
+            return Err(format!(
+                "{star} at {jd}: fell back from {mode} (flags {ret:#x})"
+            ));
+        }
+        writeln!(out, "icrs\t{mode}\t{jd:.9}\t{:.10}\t{:.10}", xx[0], xx[1]).unwrap();
+    }
+
+    // Rising and setting, about twenty dates in 1800-2200 at each site.
+    for (name, lon, lat, alt) in SITES {
+        for k in 0..20 {
+            let start = 2378596.5 + 7200.0 * f64::from(k);
+            for (kind, event) in [("rise", CALC_RISE), ("set", CALC_SET)] {
+                let rsmi = event | BIT_NO_REFRACTION | BIT_DISC_CENTER;
+                let jd = rise_trans(start, &star, rsmi, [lon, lat, alt])
+                    .map_err(|e| format!("{kind} {name} at {start}: {e}"))?;
+                writeln!(out, "{kind}\t{name}\t{start:.9}\t{jd:.9}").unwrap();
+            }
+        }
+    }
+
+    // Heliacal risings, every 10 years over 1800-2200, and five years near 1300 BCE.
+    for (name, lon, lat, alt) in SITES {
+        for year in (1800..=2200).step_by(10).chain(-1301..-1296) {
+            let calendar = if year >= 1583 { GREG_CAL } else { JUL_CAL };
+            let start = julday(year, 1, 1, 0.0, calendar);
+            let (mode, flag) = mode_of(start);
+            let [first, best, last] =
+                heliacal_rising(start, &star, [lon, lat, alt], flag | HELFLAG_VISLIM_NOMOON)?;
+            writeln!(
+                out,
+                "heliacal\t{name}\t{mode}\t{year}\t{start:.9}\t{first:.9}\t{best:.9}\t{last:.9}"
+            )
+            .unwrap();
+        }
+    }
+    Ok(out)
+}
+
+fn run(args: &[String]) -> Result {
+    let usage = || {
+        "usage: swiss-driver positions|houses|declinations|stars JPL EPHE INSTANTS OUT [CATALOGUE]"
+            .to_string()
+    };
+    let [mode, jpl, ephe, instants, out, rest @ ..] = args else {
+        return Err(usage());
+    };
+    type Make<'a> = Box<dyn Fn(&[f64]) -> Result<String> + 'a>;
+    let make: Make = match (mode.as_str(), rest) {
+        ("positions", []) => Box::new(positions),
+        ("houses", []) => Box::new(houses),
+        ("declinations", []) => Box::new(declinations),
+        ("stars", [catalogue]) => Box::new(move |jds: &[f64]| stars(jds, ephe, catalogue)),
+        _ => return Err(usage()),
     };
     setup(jpl, ephe)?;
     let text = make(&read_instants(instants)?)?;

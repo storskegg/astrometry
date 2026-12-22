@@ -28,9 +28,9 @@
 //!   the Sun, Moon and planets at fixed TT instants across 1800–2200.
 //! - `tests/data/swisseph/positions.tsv`: the Swiss Ephemeris' positions at
 //!   the same instants, in its JPL (DE440) and own modes, and its ΔT. Made by a driver built
-//!   in `target/` from the Swiss Ephemeris' C source (this and the next two files; the stars
-//!   in a throwaway Python environment): the Swiss Ephemeris is AGPL-3.0, so only its numbers
-//!   come here, never its code.
+//!   in `target/` from the Swiss Ephemeris' C source (this and the other files in
+//!   `tests/data/swisseph/`): the Swiss Ephemeris is AGPL-3.0, so only its numbers come here,
+//!   never its code.
 //! - `tests/data/swisseph/houses.tsv`: its house cusps (Placidus, Koch, Equal, Whole Sign)
 //!   on a grid of sidereal time, latitude and obliquity, its Fagan-Bradley and Lahiri
 //!   ayanamsas, and a few sidereal Sun and Moon longitudes.
@@ -122,7 +122,7 @@ fn jd(y: i32, m: i32, d: i32) -> f64 {
 /// downloaded there too.
 fn swisseph() -> Result {
     swiss_run(
-        Generator::Driver("positions"),
+        "positions",
         "tests/data/swisseph/positions.tsv",
         &instants(),
         &[],
@@ -133,7 +133,7 @@ fn swisseph() -> Result {
 /// The Swiss Ephemeris' house cusps and ayanamsas, by the same driver.
 fn houses() -> Result {
     swiss_run(
-        Generator::Driver("houses"),
+        "houses",
         "tests/data/swisseph/houses.tsv",
         &instants(),
         &[],
@@ -144,7 +144,7 @@ fn houses() -> Result {
 /// The Swiss Ephemeris' declinations, by the same driver.
 fn declinations() -> Result {
     swiss_run(
-        Generator::Driver("declinations"),
+        "declinations",
         "tests/data/swisseph/declinations.tsv",
         &instants(),
         &[],
@@ -153,11 +153,11 @@ fn declinations() -> Result {
 }
 
 /// The Swiss Ephemeris' fixed star Sirius, from the crate's own `data/stars.tsv` through a
-/// fixed-star file of its own, by `fixtures/swisseph_stars.py` in a virtual environment. Its
+/// fixed-star file of its own, by the same driver. Its
 /// own files for 1300 BCE (DE440 starts in 1550) come with it.
 fn stars() -> Result {
     swiss_run(
-        Generator::Script("swisseph_stars.py"),
+        "stars",
         "tests/data/swisseph/stars.tsv",
         &star_instants(),
         &["seplm18.se1", "semom18.se1"],
@@ -186,35 +186,20 @@ fn star_instants() -> Vec<f64> {
     out
 }
 
-/// What makes a Swiss Ephemeris fixture.
-#[derive(Clone, Copy)]
-enum Generator {
-    /// A mode of the Rust driver in `xtask/swiss`, built against the Swiss Ephemeris' C source.
-    Driver(&'static str),
-    /// A Python script from `fixtures/`, run in a virtual environment with pyswisseph.
-    Script(&'static str),
-}
-
-/// Runs a Swiss Ephemeris generator, writing `out`. It gets the TT Julian dates `instants`, in
-/// a file, and (a script only) the repository files `args` (paths from the root) after the
+/// Runs a mode of the Rust driver in `xtask/swiss`, writing `out`. It gets the TT Julian dates
+/// `instants`, in a file, and the repository files `args` (paths from the root) after the
 /// output file; `files` are further Swiss Ephemeris data files to download. Everything it
 /// downloaded or built under `target/swisseph` is deleted afterwards, whatever happened.
-fn swiss_run(
-    generator: Generator,
-    out: &str,
-    instants: &[f64],
-    files: &[&str],
-    args: &[&str],
-) -> Result {
+fn swiss_run(mode: &str, out: &str, instants: &[f64], files: &[&str], args: &[&str]) -> Result {
     let work = root().join("target/swisseph");
-    let result = swiss_work(&work, generator, out, instants, files, args);
+    let result = swiss_work(&work, mode, out, instants, files, args);
     let _ = fs::remove_dir_all(&work);
     result
 }
 
 fn swiss_work(
     work: &std::path::Path,
-    generator: Generator,
+    mode: &str,
     out: &str,
     instants: &[f64],
     files: &[&str],
@@ -271,42 +256,11 @@ fn swiss_work(
     fs::write(&instants_file, list.join("\n") + "\n").map_err(|e| e.to_string())?;
     let out = root().join(out);
     fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
-    match generator {
-        Generator::Driver(mode) => {
-            let src = swiss_source(work, &download)?;
-            run_command(&mut driver_command(
-                mode,
-                work,
-                &src,
-                &[&jpl, &ephe, &instants_file, &out],
-            ))?;
-        }
-        Generator::Script(script) => {
-            let venv = work.join("venv");
-            let python = venv.join("bin/python");
-            if !python.exists() {
-                run_command(Command::new("python3").args(["-m", "venv"]).arg(&venv))?;
-                run_command(Command::new(&python).args([
-                    "-m",
-                    "pip",
-                    "install",
-                    "-q",
-                    "pyswisseph==2.10.3.2",
-                ]))?;
-            }
-            let script = root().join("xtask/src/fixtures").join(script);
-            run_command(
-                Command::new(&python)
-                    .args(["-I", "-B"])
-                    .arg(script)
-                    .arg(&jpl)
-                    .arg(&ephe)
-                    .arg(&instants_file)
-                    .arg(&out)
-                    .args(args.iter().map(|a| root().join(a))),
-            )?;
-        }
-    }
+    let src = swiss_source(work, &download)?;
+    let extra: Vec<std::path::PathBuf> = args.iter().map(|a| root().join(a)).collect();
+    let mut paths: Vec<&std::path::Path> = vec![&jpl, &ephe, &instants_file, &out];
+    paths.extend(extra.iter().map(std::path::PathBuf::as_path));
+    run_command(&mut driver_command(mode, work, &src, &paths))?;
     println!("wrote {}", out.strip_prefix(root()).unwrap().display());
     Ok(())
 }
@@ -383,8 +337,8 @@ fn check_archive_entries(listing: &str, top: &str) -> Result {
 }
 
 /// `cargo run` of the driver in `xtask/swiss` for `mode`, with `args` after it (the JPL file,
-/// the data directory, the instants file, the output file). It builds in `work/build` against
-/// the source in `src`, and nowhere else.
+/// the data directory, the instants file, the output file, then any repository files). It
+/// builds in `work/build` against the source in `src`, and nowhere else.
 fn driver_command(
     mode: &str,
     work: &std::path::Path,

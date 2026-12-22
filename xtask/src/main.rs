@@ -5,6 +5,11 @@ mod check_usno;
 mod de440;
 mod fixtures;
 mod reference;
+/// The Swiss Ephemeris driver's code that doesn't call the library, built here so it is tested
+/// without the library's source.
+#[cfg(test)]
+#[path = "../swiss/src/catalogue.rs"]
+mod swiss_catalogue;
 mod version;
 
 use std::path::Path;
