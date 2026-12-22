@@ -68,7 +68,7 @@ fn download(path: &Path) -> Result {
     std::fs::create_dir_all(path.parent().expect("a file path"))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let part = path.with_extension("bsp.part");
-    let status = Command::new("curl")
+    let status = Command::new("/usr/bin/curl")
         .args([
             "-sS",
             "--fail",

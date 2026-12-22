@@ -212,7 +212,7 @@ fn swiss_work(
             return Ok(());
         }
         eprintln!("fixtures: downloading {url}");
-        let status = Command::new("curl")
+        let status = Command::new("/usr/bin/curl")
             .args([
                 "-sS",
                 "--fail",
@@ -296,16 +296,8 @@ fn swiss_source(
     let archive = work.join("swisseph-src.tar.gz");
     let url = format!("https://codeload.github.com/aloistr/swisseph/tar.gz/{SWISS_SRC_COMMIT}");
     checked_download(&archive, &url, SWISS_SRC_SHA256, download)?;
-    let list = Command::new("/usr/bin/tar")
-        .arg("-tzf")
-        .arg(&archive)
-        .output()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !list.status.success() {
-        return Err(format!("tar -t {}: {}", archive.display(), list.status));
-    }
     let top = swiss_src_top();
-    check_archive_entries(&String::from_utf8_lossy(&list.stdout), &top)?;
+    check_archive(&archive, &top)?;
     let dest = work.join("src");
     fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     run_command(
@@ -319,18 +311,71 @@ fn swiss_source(
     Ok(dest.join(top))
 }
 
-/// Refuses an archive listing (one entry per line) with an entry that is absolute, has a `..`
-/// or lies outside the top directory `top`.
-fn check_archive_entries(listing: &str, top: &str) -> Result {
+/// Lists `archive`, names alone and in full, and refuses it, before anything is unpacked, if
+/// `check_archive_entries` does.
+fn check_archive(archive: &std::path::Path, top: &str) -> Result {
+    let list = |flag: &str| -> Result<String> {
+        let out = Command::new("/usr/bin/tar")
+            // tar then escapes what it can't print, and `check_archive_entries` refuses that.
+            .env("LC_ALL", "C")
+            .arg(flag)
+            .arg(archive)
+            .output()
+            .map_err(|e| format!("tar: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("tar {flag} {}: {}", archive.display(), out.status));
+        }
+        String::from_utf8(out.stdout).map_err(|e| format!("tar {flag}: {e}"))
+    };
+    check_archive_entries(&list("-tzf")?, &list("-tvzf")?, top)
+}
+
+/// Refuses an archive by its two listings, one entry per line: `names` (`tar -t`) and `long`
+/// (`tar -tv`), in the same order. Each entry must lie in the top directory `top` with no `..`,
+/// and be a file, a folder or a symlink whose target is relative and has no `..`. A listing
+/// that could be read two ways is refused.
+fn check_archive_entries(names: &str, long: &str, top: &str) -> Result {
     use std::path::Component;
-    for entry in listing.lines().filter(|l| !l.is_empty()) {
+    let names: Vec<&str> = names.split_terminator('\n').collect();
+    let long: Vec<&str> = long.split_terminator('\n').collect();
+    if names.len() != long.len() {
+        return Err("the Swiss Ephemeris archive's two listings differ in length".to_string());
+    }
+    for (entry, line) in names.into_iter().zip(long) {
+        let refuse = |why: &str| {
+            Err(format!(
+                "the Swiss Ephemeris archive has an entry {entry:?} {why}"
+            ))
+        };
+        // A backslash is how tar writes a newline or another control character.
+        if line.chars().any(|c| c == '\\' || c.is_control()) {
+            return refuse("with a character that can't be read with certainty");
+        }
         let mut parts = std::path::Path::new(entry).components();
         if parts.next() != Some(Component::Normal(top.as_ref()))
             || !parts.all(|c| matches!(c, Component::Normal(_)))
         {
-            return Err(format!(
-                "the Swiss Ephemeris archive has an entry {entry:?} outside {top}/ or with .. in it"
-            ));
+            return refuse(&format!("outside {top}/ or with .. in it"));
+        }
+        match line.chars().next() {
+            Some('-' | 'd') => {}
+            Some('l') => {
+                // Exactly one arrow, right after the name, so the target is what follows it.
+                let mut halves = line.split(" -> ");
+                let (Some(before), Some(target), None) =
+                    (halves.next(), halves.next(), halves.next())
+                else {
+                    return refuse("that is a link whose target can't be told from its name");
+                };
+                if !before.ends_with(entry)
+                    || target.is_empty()
+                    || target.starts_with('/')
+                    || target.split('/').any(|part| part == "..")
+                {
+                    return refuse(&format!("that links to {target:?}"));
+                }
+            }
+            _ => return refuse("that is not a file, a folder or a symlink"),
         }
     }
     Ok(())
@@ -463,7 +508,7 @@ const FETCH_MAX_BYTES: &str = "20971520"; // 20 MiB
 const DOWNLOAD_MAX_BYTES: &str = "419430400"; // 400 MiB
 
 fn fetch(url: &str) -> Result<String> {
-    let out = Command::new("curl")
+    let out = Command::new("/usr/bin/curl")
         .args(["-sS", "--fail", "-m", "120", "-L", "--proto", "=https"])
         .args(["--proto-redir", "=https", "--max-filesize", FETCH_MAX_BYTES])
         .arg(url)
@@ -1319,11 +1364,104 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A `.tar.gz` of the folder `top`, filled by `fill`, in a temp folder of the test's own.
+    #[cfg(unix)]
+    fn test_archive(
+        name: &str,
+        fill: impl Fn(&std::path::Path),
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("xtask-tar-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("in/top")).unwrap();
+        fill(&dir.join("in/top"));
+        let archive = dir.join("a.tar.gz");
+        run_command(
+            Command::new("/usr/bin/tar")
+                .env("COPYFILE_DISABLE", "1")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(dir.join("in"))
+                .arg("top"),
+        )
+        .unwrap();
+        (dir, archive)
+    }
+
+    #[cfg(unix)]
+    fn checked(name: &str, fill: impl Fn(&std::path::Path)) -> Result {
+        let (dir, archive) = test_archive(name, fill);
+        let result = check_archive(&archive, "top");
+        let _ = fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[cfg(unix)]
+    fn link(top: &std::path::Path, name: &str, target: &str) {
+        std::os::unix::fs::symlink(target, top.join(name)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_with_files_folders_and_an_inside_link_passes() {
+        checked("good", |top| {
+            fs::write(top.join("LICENSE"), "text").unwrap();
+            fs::create_dir(top.join("doc")).unwrap();
+            fs::write(top.join("doc/a -> b"), "a file may be named so").unwrap();
+            link(top, "LICENSE.TXT", "LICENSE");
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_link_with_an_absolute_target_is_refused() {
+        checked("absolute", |top| link(top, "l", "/etc/hosts")).unwrap_err();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_link_with_dot_dot_in_its_target_is_refused() {
+        checked("up", |top| link(top, "l", "../outside")).unwrap_err();
+        checked("up-inside", |top| link(top, "l", "doc/../../x")).unwrap_err();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_with_a_hard_link_or_a_pipe_is_refused() {
+        checked("hard", |top| {
+            fs::write(top.join("a"), "text").unwrap();
+            fs::hard_link(top.join("a"), top.join("b")).unwrap();
+        })
+        .unwrap_err();
+        checked("pipe", |top| {
+            run_command(Command::new("/usr/bin/mkfifo").arg(top.join("p"))).unwrap();
+        })
+        .unwrap_err();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_name_that_could_be_misread_is_refused() {
+        // In a listing this link reads like one named `a` with the target `b -> c`.
+        checked("arrow-name", |top| link(top, "a -> b", "c")).unwrap_err();
+        checked("arrow-target", |top| link(top, "a", "b -> /c")).unwrap_err();
+        checked("newline", |top| {
+            fs::write(top.join("a\nb"), "text").unwrap();
+        })
+        .unwrap_err();
+        checked("newline-link", |top| link(top, "l", "a\n/b")).unwrap_err();
+    }
+
     #[test]
     fn an_archive_entry_with_dot_dot_is_refused() {
         let top = swiss_src_top();
+        let check = |names: &str| {
+            let long: String = names.lines().map(|n| format!("-rw-r--r-- {n}\n")).collect();
+            check_archive_entries(names, &long, &top)
+        };
         let ok = format!("{top}/\n{top}/sweph.c\n{top}/doc/a.md\n");
-        assert!(check_archive_entries(&ok, &top).is_ok());
+        assert!(check(&ok).is_ok());
         for bad in [
             format!("{top}/../evil"),
             format!("{top}/a/../../evil"),
@@ -1331,9 +1469,10 @@ mod tests {
             "/etc/passwd".to_string(),
             "other/sweph.c".to_string(),
         ] {
-            let err = check_archive_entries(&format!("{ok}{bad}\n"), &top).unwrap_err();
+            let err = check(&format!("{ok}{bad}\n")).unwrap_err();
             assert!(err.contains(&bad), "{err}");
         }
+        assert!(check_archive_entries(&ok, "-rw-r--r-- x\n", &top).is_err());
     }
 
     #[test]
