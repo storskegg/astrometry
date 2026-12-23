@@ -103,6 +103,8 @@ let (ra, dec) = equatorial(&Builtin, &sirius(), tt)?;
 
 ## The tests and the data
 
+[docs/RUNBOOK.md](docs/RUNBOOK.md) has the steps for working on the crates and releasing them.
+
 `cargo test` runs offline, against the built-in data and the checked-in reference numbers,
 among them a small binary fixture made from the full DE440, `tests/data/de440/reference.bin`
 (below). The tests that read the full
