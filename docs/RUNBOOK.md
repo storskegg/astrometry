@@ -60,7 +60,8 @@ The first build downloads the crates in `Cargo.lock`. After that the tests need 
 | Try it | `cargo run --example sun` |
 | **Everything the tests on GitHub check, except Linux and Windows** | `cargo xtask check` |
 
-`cargo xtask check` empties `target/` first and again at the end, so it always builds from nothing. It ends with exit code 0, or with
+`cargo xtask check` empties `target/` first and again at the end, so it always builds from nothing. That took under four minutes on an
+Apple silicon Mac. It ends with exit code 0, or with
 `xtask: check failed at "…"`, which names the step.
 
 Some tests need JPL's full `de440.bsp` (about 120 MB) and pass without doing anything if `ASTROMETRY_DE440` isn't set. That's normal. To run them too:
@@ -134,8 +135,8 @@ Versions are `YYYY.WW.PATCH`: the ISO year and week, then a count from 0 within 
    cargo xtask version --write
    ```
 
-   This changes the three `Cargo.toml` files, the README's examples and `Cargo.lock`. It uses today's date in UTC. For another day, add it: `cargo xtask version
-   2026-12-28`.
+   This changes the three `Cargo.toml` files, the versions in `README.md` and `renpet/README.md`, and `Cargo.lock`. It uses
+   today's date in UTC. For another day, add it: `cargo xtask version 2026-12-28 --write`.
 4. **Run everything:** `cargo xtask check`.
 5. **Commit.** The commit message is the release notes: the version and a summary in the first line, then what changed, crate by crate. Say whether an API, a result or a
    serialized shape changed, even when none did.
@@ -200,7 +201,7 @@ Programs then take the crates at the new tag. A program that uses more than one 
 | `cargo xtask check` | Empties `target/` | No |
 | `cargo xtask check-usno [DIR]` | No | No |
 | `cargo xtask version [DATE]` | No | No |
-| `cargo xtask version [DATE] --write` | The manifests, the README and `Cargo.lock` | No |
+| `cargo xtask version [DATE] --write` | The manifests, both READMEs and `Cargo.lock` | No |
 | `cargo xtask fixtures [PART...]` | `data/` and `tests/data/` | Yes |
 | `cargo xtask de440`, `cargo xtask outer` | The built-in files in `data/` | No |
 
