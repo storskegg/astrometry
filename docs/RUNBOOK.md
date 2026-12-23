@@ -85,10 +85,18 @@ It downloads three files from the IERS and USNO, keeps them in `local/usno/` (no
 cargo xtask check-usno
 ```
 
-It must exit with 0. Read `git diff data/` too: only a few days should have changed from predicted (`P`) to observed (`I`), the predictions should
-have moved by hundredths of a second, and the last date should be later than before. Anything bigger needs an explanation before it's committed.
+It must exit with 0. Read `git diff data/` too: about as many days as have passed since the last refresh should have changed from
+predicted (`P`) to observed (`I`), the predictions should have moved by hundredths of a second at most, and the last date should be later than
+before. Anything bigger needs an explanation before it's committed.
 
-If a source can't be reached, release without the refresh and say so in the release notes. The predictions already in the crate reach a year ahead.
+If a source can't be reached, `data/` may be left half refreshed. Put it back first:
+
+```bash
+git restore data/
+```
+
+Then release without the refresh and say so in the release notes. The predictions in the crate then reach a year past the last refresh, not a
+year from today.
 
 ### Other reference data
 
@@ -151,10 +159,10 @@ Versions are `YYYY.WW.PATCH`: the ISO year and week, then a count from 0 within 
    ```
 
 7. **Bring it to `main`** and push. The tests start by themselves, unless only `.md` files changed. Wait until they pass on this exact commit.
-8. **Tag that commit and push the tag:**
+8. **Tag that commit and push the tag.** `<COMMIT>` is the one from step 7; naming it makes sure the tag can't land on another:
 
    ```bash
-   git tag -a v<VERSION> -m v<VERSION>
+   git tag -a v<VERSION> -m v<VERSION> <COMMIT>
    ```
 
    ```bash
